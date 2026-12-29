@@ -43,6 +43,10 @@
 .PARAMETER NoAutostart
     Do not add Komorebi/YASB to the Windows startup folder.
 
+.PARAMETER InstallWatcher
+    Opt in to registering device_status.exe --watch as a hidden logon watcher
+    (Startup shortcut plus a hidden VBScript launcher). Disabled by default.
+
 .PARAMETER NoElevate
     Do not relaunch the script as administrator. Some package installs may fail
     without elevation; the script will keep going and report what failed.
@@ -93,6 +97,7 @@ param(
     [switch]$SkipTerminal,
     [switch]$NoStart,
     [switch]$NoAutostart,
+    [switch]$InstallWatcher,
     [switch]$NoElevate,
     [switch]$BuildWidget,
     [string]$DeviceStatusSource = '',
@@ -665,6 +670,40 @@ function Build-DeviceStatus {
         throw 'cargo reported success but device_status.exe was not produced.'
     }
     return $exe
+}
+
+function Install-DeviceStatusWatcher {
+    $scriptsDir = Join-Path $env:USERPROFILE 'scripts'
+    $exe = Join-Path $scriptsDir 'device_status.exe'
+    if (-not (Test-Path -LiteralPath $exe)) {
+        throw "device_status.exe was not found at $exe. Run without -SkipWidget first."
+    }
+    $startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
+    $launcherPath = Join-Path $scriptsDir 'device_status-watch.vbs'
+    $shortcutPath = Join-Path $startupDir 'MochaGlass device_status watcher.lnk'
+    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+
+    if ($script:DryRun) {
+        Write-Note "[dry-run] write $launcherPath and register hidden watcher at logon via $shortcutPath"
+        return
+    }
+
+    New-Item -ItemType Directory -Path $scriptsDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $startupDir -Force | Out-Null
+    $vbs = @"
+Set shell = CreateObject("WScript.Shell")
+shell.Run """$exe"" --watch", 0, False
+"@
+    [IO.File]::WriteAllText($launcherPath, $vbs, [Text.Encoding]::Unicode)
+
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $wscript
+    $shortcut.Arguments = ('"{0}"' -f $launcherPath)
+    $shortcut.WorkingDirectory = $scriptsDir
+    $shortcut.WindowStyle = 7
+    $shortcut.Description = 'MochaGlass device_status watcher (hidden)'
+    $shortcut.Save()
 }
 
 function Resolve-DeviceStatusBinary {
@@ -1457,6 +1496,26 @@ if ($NoAutostart) {
     Add-Result 'Autostart' 'installed' 'Komorebi + YASB'
 }
 
+if ($InstallWatcher) {
+    if ($NoAutostart) {
+        Write-Info 'device_status watcher autostart skipped (-NoAutostart).'
+        Add-Result 'device_status watcher' 'skipped' '-NoAutostart'
+    } elseif ($script:DryRun) {
+        Write-Note '[dry-run] register hidden device_status.exe --watch at logon.'
+        Add-Result 'device_status watcher' 'dry-run' 'would register hidden --watch at logon'
+    } else {
+        try {
+            Install-DeviceStatusWatcher
+            Write-Good 'device_status watcher registered to start hidden at logon.'
+            Add-Result 'device_status watcher' 'installed' 'device_status.exe --watch hidden at logon'
+        } catch {
+            Write-Bad "device_status watcher registration failed: $($_.Exception.Message)"
+            Add-Result 'device_status watcher' 'failed' $_.Exception.Message
+            Add-Failure "device_status watcher registration failed: $($_.Exception.Message)"
+        }
+    }
+}
+
 # --- Step 9: start
 Write-Section '9/9  Start'
 
@@ -1526,6 +1585,9 @@ $script:Results | Format-Table -Property Component, Status, Detail -AutoSize
 
 if (-not $NoAutostart -and -not $script:DryRun) {
     Write-Info 'Komorebi and YASB will start automatically at the next sign-in.'
+    if ($InstallWatcher) {
+        Write-Info 'The device_status watcher will start hidden at the next sign-in.'
+    }
 } elseif ($NoAutostart) {
     Write-Info 'Autostart was skipped. Start the bar with "yasbc start".'
 }

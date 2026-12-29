@@ -2,12 +2,16 @@ mod phones;
 mod serial;
 mod storage;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wmi::{COMLibrary, WMIConnection};
 
 use crate::debug::debug_enabled;
-use crate::model::DeviceInfo;
+use crate::model::{clean_opt, format_size, DeviceInfo, DeviceKind, Theme};
+use crate::platform::{
+    enumerate_phone_pnp_devices, volume_usage_for_letter, wpd_phone_storages_with_timeout,
+    PnpPhoneDevice, WPD_QUERY_TIMEOUT_MILLIS,
+};
 
 use phones::scan_phones;
 pub(crate) use serial::resolve_serial_ports;
@@ -91,12 +95,14 @@ pub(crate) struct ScanTimings {
     pub(crate) wpd_ms: f64,
 }
 
-pub(crate) fn detect_usb_extras() -> (Vec<DeviceInfo>, Vec<String>) {
-    let (devices, warnings, _) = detect_usb_extras_timed();
+pub(crate) fn detect_usb_extras(theme: &Theme) -> (Vec<DeviceInfo>, Vec<String>) {
+    let (devices, warnings, _) = detect_usb_extras_timed(theme);
     (devices, warnings)
 }
 
-pub(crate) fn detect_usb_extras_timed() -> (Vec<DeviceInfo>, Vec<String>, ScanTimings) {
+pub(crate) fn detect_usb_extras_timed(
+    theme: &Theme,
+) -> (Vec<DeviceInfo>, Vec<String>, ScanTimings) {
     let mut warnings = Vec::new();
     let mut timings = ScanTimings::default();
 
@@ -122,12 +128,12 @@ pub(crate) fn detect_usb_extras_timed() -> (Vec<DeviceInfo>, Vec<String>, ScanTi
     };
 
     let storage_start = Instant::now();
-    let mut scan = scan_usb_storage(&wmi_con, com_con, &mut warnings);
+    let mut scan = scan_usb_storage(&wmi_con, com_con, &mut warnings, theme);
     timings.storage_ms = storage_start.elapsed().as_secs_f64() * 1000.0;
 
     let phones_start = Instant::now();
     let mut wpd_ms = 0.0;
-    scan_phones(&mut scan, &mut warnings, &mut wpd_ms);
+    scan_phones(&mut scan, &mut warnings, &mut wpd_ms, theme);
     timings.phones_ms = phones_start.elapsed().as_secs_f64() * 1000.0;
     timings.wpd_ms = wpd_ms;
 
@@ -142,6 +148,85 @@ pub(crate) fn detect_usb_extras_timed() -> (Vec<DeviceInfo>, Vec<String>, ScanTi
     }
 
     (scan.drives, warnings, timings)
+}
+
+fn phone_node_matches(device: &DeviceInfo, entry: &PnpPhoneDevice) -> bool {
+    if let (Some(left), Some(right)) = (
+        device.container_id.as_deref(),
+        entry.container_id.as_deref(),
+    ) {
+        if !left.trim().is_empty() && left.eq_ignore_ascii_case(right.trim()) {
+            return true;
+        }
+    }
+    let (vid, pid) = extract_vid_pid(&entry.instance_id);
+    let vid_matches = vid.is_some() && device.vid.as_deref() == vid.as_deref();
+    let pid_matches = pid.is_some() && device.pid.as_deref() == pid.as_deref();
+    if !(vid_matches && pid_matches) {
+        return false;
+    }
+    if let Some(serial) = extract_serial(&entry.instance_id) {
+        if device
+            .serial
+            .as_deref()
+            .map(|value| value.eq_ignore_ascii_case(&serial))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    let name = clean_opt(entry.name.clone());
+    name.as_deref()
+        .map(|name| device.name.eq_ignore_ascii_case(name.trim()))
+        .unwrap_or(false)
+}
+
+/// Refreshes cheap volatile details (drive free space and WPD phone storage)
+/// without rerunning the slower WMI storage discovery.
+pub(crate) fn refresh_volatile_details(devices: &mut [DeviceInfo]) -> bool {
+    let mut changed = false;
+    for device in devices.iter_mut() {
+        if device.kind != DeviceKind::Drive {
+            continue;
+        }
+        for volume in &mut device.volumes {
+            if let Some((total, free)) = volume_usage_for_letter(&volume.letter) {
+                let capacity = Some(format_size(total));
+                let free_space = Some(format_size(free));
+                if volume.capacity != capacity {
+                    volume.capacity = capacity;
+                    changed = true;
+                }
+                if volume.free_space != free_space {
+                    volume.free_space = free_space;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    let Ok(phones) = enumerate_phone_pnp_devices() else {
+        return changed;
+    };
+    for entry in phones {
+        if !entry.class.eq_ignore_ascii_case("WPD") {
+            continue;
+        }
+        let Some(index) = devices.iter().position(|device| {
+            device.kind == DeviceKind::Phone && phone_node_matches(device, &entry)
+        }) else {
+            continue;
+        };
+        let query = wpd_phone_storages_with_timeout(
+            &entry.instance_id,
+            Duration::from_millis(WPD_QUERY_TIMEOUT_MILLIS),
+        );
+        if !query.storages.is_empty() && devices[index].storages != query.storages {
+            devices[index].storages = query.storages;
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -201,5 +286,30 @@ mod tests {
             disk
         ));
         assert!(!wpd_wraps_disk(disk, disk));
+    }
+
+    #[test]
+    fn phone_node_matches_container_then_usb_identity() {
+        let mut device = crate::test_support::phone("Redmi 12");
+        device.container_id = Some("abc".to_string());
+        let entry = PnpPhoneDevice {
+            instance_id: r"USB\VID_2717&PID_FF40\SERIAL123".to_string(),
+            class: "WPD".to_string(),
+            name: Some("Redmi 12".to_string()),
+            manufacturer: None,
+            container_id: Some("ABC".to_string()),
+        };
+        assert!(phone_node_matches(&device, &entry));
+
+        device.container_id = None;
+        device.vid = Some("2717".to_string());
+        device.pid = Some("FF40".to_string());
+        device.serial = Some("serial123".to_string());
+        assert!(phone_node_matches(&device, &entry));
+
+        device.serial = None;
+        assert!(phone_node_matches(&device, &entry));
+        device.name = "Other".to_string();
+        assert!(!phone_node_matches(&device, &entry));
     }
 }

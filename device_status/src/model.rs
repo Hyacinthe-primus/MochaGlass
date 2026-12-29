@@ -66,6 +66,9 @@ pub(crate) struct DeviceInfo {
     /// Portable-device (MTP/WPD) storage exposed by a phone.
     #[serde(default)]
     pub(crate) storages: Vec<PhoneStorage>,
+    /// Windows Container ID when known (drives/phones).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) container_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -86,6 +89,151 @@ pub(crate) enum CompactMode {
     Count,
 }
 
+impl CompactMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            CompactMode::Full => "full",
+            CompactMode::Icons => "icons",
+            CompactMode::Count => "count",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ValueSource {
+    #[default]
+    Default,
+    Config,
+    Env,
+    Cli,
+}
+
+impl ValueSource {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ValueSource::Default => "default",
+            ValueSource::Config => "config",
+            ValueSource::Env => "environment",
+            ValueSource::Cli => "cli",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DisplaySources {
+    pub(crate) compact_mode: ValueSource,
+    pub(crate) max_items: ValueSource,
+    pub(crate) max_label_length: ValueSource,
+    pub(crate) separator: ValueSource,
+    pub(crate) no_color: ValueSource,
+    pub(crate) empty_label: ValueSource,
+    pub(crate) hide_when_empty: ValueSource,
+    pub(crate) show_cache_age: ValueSource,
+    pub(crate) label_template: ValueSource,
+}
+
+impl Default for DisplaySources {
+    fn default() -> Self {
+        Self {
+            compact_mode: ValueSource::Default,
+            max_items: ValueSource::Default,
+            max_label_length: ValueSource::Default,
+            separator: ValueSource::Default,
+            no_color: ValueSource::Default,
+            empty_label: ValueSource::Default,
+            hide_when_empty: ValueSource::Default,
+            show_cache_age: ValueSource::Default,
+            label_template: ValueSource::Default,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Style {
+    pub(crate) icon: Option<String>,
+    pub(crate) color: Option<String>,
+}
+
+impl Style {
+    pub(crate) fn resolve(&self, default_icon: &str, default_color: &str) -> (String, String) {
+        (
+            self.icon
+                .clone()
+                .unwrap_or_else(|| default_icon.to_string()),
+            self.color
+                .clone()
+                .unwrap_or_else(|| default_color.to_string()),
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Theme {
+    pub(crate) board: Style,
+    pub(crate) drive_removable: Style,
+    pub(crate) drive_external: Style,
+    pub(crate) phone_android: Style,
+    pub(crate) phone_iphone: Style,
+    pub(crate) text_color: Option<String>,
+    pub(crate) overflow_color: Option<String>,
+    pub(crate) separator_color: Option<String>,
+}
+
+impl Theme {
+    pub(crate) fn fingerprint(&self) -> String {
+        format!("{:?}", self)
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+pub(crate) const LABEL_TEMPLATE_TOKENS: &[&str] = &["icon", "name", "port", "label", "kind"];
+
+/// Validates a label template and returns a list of unknown or malformed tokens.
+/// Literal braces are written as `{{` and `}}`.
+pub(crate) fn label_template_error(template: &str) -> Option<String> {
+    let chars: Vec<char> = template.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '{' => {
+                if chars.get(index + 1) == Some(&'{') {
+                    index += 2;
+                    continue;
+                }
+                let Some(close) = chars[index + 1..].iter().position(|ch| *ch == '}') else {
+                    return Some("unclosed '{'".to_string());
+                };
+                let close = index + 1 + close;
+                let token: String = chars[index + 1..close].iter().collect();
+                if !LABEL_TEMPLATE_TOKENS.contains(&token.as_str()) {
+                    return Some(format!(
+                        "unknown token {{{}}} (expected {})",
+                        token,
+                        LABEL_TEMPLATE_TOKENS
+                            .iter()
+                            .map(|value| format!("{{{}}}", value))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                index = close + 1;
+            }
+            '}' => {
+                if chars.get(index + 1) == Some(&'}') {
+                    index += 2;
+                } else {
+                    return Some("unmatched '}' (use '}}' for a literal brace)".to_string());
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DisplayOptions {
     pub(crate) compact_mode: CompactMode,
@@ -96,6 +244,8 @@ pub(crate) struct DisplayOptions {
     pub(crate) empty_label: String,
     pub(crate) hide_when_empty: bool,
     pub(crate) show_cache_age: bool,
+    pub(crate) label_template: Option<String>,
+    pub(crate) theme: Theme,
 }
 
 impl Default for DisplayOptions {
@@ -109,6 +259,8 @@ impl Default for DisplayOptions {
             empty_label: "No device".to_string(),
             hide_when_empty: false,
             show_cache_age: false,
+            label_template: None,
+            theme: Theme::default(),
         }
     }
 }
@@ -151,6 +303,22 @@ mod tests {
         assert_eq!(clean_opt(Some("   ".to_string())), None);
         assert_eq!(clean_opt(Some(String::new())), None);
         assert_eq!(clean_opt(None), None);
+    }
+
+    #[test]
+    fn label_template_validation_accepts_known_tokens_and_rejects_bad_ones() {
+        assert_eq!(
+            label_template_error("{icon} {name} ({port}) {label} {kind}"),
+            None
+        );
+        assert_eq!(label_template_error("{{literal}} {name}"), None);
+        assert!(label_template_error("{name").unwrap().contains("unclosed"));
+        assert!(label_template_error("{bogus}")
+            .unwrap()
+            .contains("unknown token"));
+        assert!(label_template_error("bad } brace")
+            .unwrap()
+            .contains("unmatched"));
     }
 
     #[test]

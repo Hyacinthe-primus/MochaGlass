@@ -1,0 +1,9 @@
+{
+  "compact": "Scan error",
+  "count": 0,
+  "tooltip": "Device status encountered an internal error",
+  "warnings": [
+    "Internal device scan error"
+  ],
+  "cache_age_seconds": 0
+}

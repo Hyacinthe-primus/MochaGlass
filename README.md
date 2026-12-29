@@ -163,6 +163,7 @@ Useful parameters:
 | `-NoElevate` | Do not relaunch as administrator (some installs may fail) |
 | `-SkipApps`, `-SkipFont`, `-SkipConfigs`, `-SkipWidget`, `-SkipTerminal` | Skip that part |
 | `-NoStart`, `-NoAutostart` | Do not start or register Komorebi/YASB |
+| `-InstallWatcher` | Opt in to a hidden logon watcher running `device_status.exe --watch` |
 | `-WeatherApiKey <key> -WeatherCity <city>` | Enable the weather widget |
 | `-WallpaperPath <folder>` | Use another wallpaper folder |
 | `-BuildWidget` | Build `device_status.exe` with Cargo instead of downloading it |
@@ -336,9 +337,9 @@ Copy that single `.exe` to wherever `run_cmd` in `config.yaml` points, then uplo
 
 ### Configuring device_status
 
-`device_status.exe` has a built-in table of common USB-UART bridges and boards (CH340/CH341/CH343, CP210x, FTDI, ESP32-S3 USB, RP2040, Arduino Uno/Mega 2560/Leonardo/Micro). Because a bridge chip is shared by many boards, `1A86:55D3` is reported as `CH343 USB-UART` by default. Drive entries list all mounted volumes with label, filesystem and free space, and WPD, AppleUSB and USB-storage nodes are grouped by Windows Container ID so a phone with storage appears once. MTP phones also report their internal storage names, capacity and free space through the Windows Portable Devices (WPD) API, even when they have no drive letter.
+`device_status.exe` has a built-in table of common USB-UART bridges and boards (CH340/CH341/CH342/CH343/CH9102, CP210x/CP2105/CP2108, FT232R/FT2232/FT4232/FT232H/FT231X, PL2303, STM32 VCP, Teensy USB Serial, ESP32-S3/S2 USB, RP2040/Pico, Arduino Uno/Mega 2560/Leonardo/Micro). Because a bridge chip is shared by many boards, `1A86:55D3` is reported as `CH343 USB-UART` by default. Drive entries list all mounted volumes with label, filesystem and free space, and WPD, AppleUSB and USB-storage nodes are grouped by Windows Container ID so a phone with storage appears once. Multiple COM ports that share a Windows Container ID are grouped into one board entry. MTP phones also report their internal storage names, capacity and free space through the Windows Portable Devices (WPD) API, even when they have no drive letter; if a phone is locked or not in file-transfer mode, a short warning explains that storage is unavailable.
 
-To rename a device or change its icon/color without rebuilding, create `%USERPROFILE%\.config\device_status\config.json` (or set `DEVICE_STATUS_CONFIG` to another path). Start from `device_status/config.example.json`:
+To rename a device or change its icon/color without rebuilding, create `%USERPROFILE%\.config\device_status\config.toml` (or `config.json`; if both exist, `config.toml` takes precedence) or set `DEVICE_STATUS_CONFIG` to another path. Both JSON and TOML are supported; the file extension selects the parser. Start from `device_status/config.example.toml` or `device_status/config.example.json`:
 
 ```json
 {
@@ -351,7 +352,22 @@ To rename a device or change its icon/color without rebuilding, create `%USERPRO
     "no_color": false,
     "empty_label": "No device",
     "hide_when_empty": false,
-    "show_cache_age": false
+    "show_cache_age": false,
+    "label_template": "{icon} {label}"
+  },
+  "theme": {
+    "board": { "color": "#94e2d5" },
+    "drive": {
+      "removable": { "color": "#94e2d5" },
+      "external": { "color": "#fab387" }
+    },
+    "phone": {
+      "android": { "color": "#a6e3a1" },
+      "iphone": { "color": "#f38ba8" }
+    },
+    "text": { "color": "#cdd6f4" },
+    "overflow": { "color": "#cdd6f4" },
+    "separator": { "color": "#6c7086" }
   },
   "ignore": {
     "ports": [],
@@ -359,7 +375,10 @@ To rename a device or change its icon/color without rebuilding, create `%USERPRO
     "pids": [],
     "serials": [],
     "names": [],
-    "drive_letters": []
+    "drive_letters": [],
+    "container_ids": [],
+    "pnp_classes": [],
+    "kinds": []
   },
   "boards": [
     {
@@ -373,13 +392,40 @@ To rename a device or change its icon/color without rebuilding, create `%USERPRO
 }
 ```
 
-Each entry matches by any combination of `port`, `vid`, `pid`, and `serial`; at least one selector is required and all provided selectors must match. Entries are tried in order and the first match wins. `name`, `icon`, and `color` are optional; colors must be `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA`. Invalid entries are ignored and reported in the widget tooltip. `cache_ttl_seconds` controls how long USB drive/phone results are cached (default `10`, range `0`–`3600`; `0` refreshes on every run).
+The equivalent TOML structure (`device_status/config.example.toml` has the full example):
 
-The `display` block controls bar presentation: `compact_mode` (`full`, `icons`, or `count`), `max_items` (`0` = unlimited; extra devices collapse into `+K`), `max_label_length` (`0` = unlimited; truncates labels with `…`), `separator`, `no_color` (render the bar label without inline color spans), `empty_label`, `hide_when_empty` (emit an empty compact label so YASB can hide the widget), and `show_cache_age` (append cache age to the tooltip). Command-line options override these values.
+```toml
+cache_ttl_seconds = 10
 
-The optional `ignore` block filters devices after detection so they are excluded from the bar, tooltip, plain/JSON output and device counts: `ports` (for example `COM4`), `vids`/`pids` (hex, `0x` optional), `serials`, `names` (case-insensitive exact match) and `drive_letters` (for example `E:`). `--doctor` reports how many devices were filtered.
+[display]
+compact_mode = "full"
+separator = " • "
+label_template = "{icon} {label}"
 
-The USB drive/phone cache is validated against a native Windows USB topology signature, so plugging or unplugging a device triggers a synchronous rescan on the next poll instead of waiting for the TTL. When the cache only expires normally, `device_status` returns the cached result immediately and refreshes in a detached background process (stale-while-revalidate), keeping polls fast. Phone PnP nodes are enumerated natively through CfgMgr32 instead of a WMI query. Run `device_status.exe --watch` to keep the cache fresh in a resident loop that listens for `WM_DEVICECHANGE` on USB/WPD interfaces and uses a two-second timer for TTL refreshes and as a fallback.
+[theme.board]
+color = "#94e2d5"
+
+[ignore]
+ports = ["COM?"]
+kinds = ["drive"]
+
+[[boards]]
+vid = "1A86"
+pid = "55D3"
+name = "ESP32-S3"
+icon = "\uec19"
+color = "#f9e2af"
+```
+
+Each `boards` entry matches by any combination of `port`, `vid`, `pid`, and `serial`; at least one selector is required and all provided selectors must match. Entries are tried in order and the first match wins, and `boards` overrides take priority over the global `theme` block. `name`, `icon`, and `color` are optional; colors must be `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA`. Invalid entries are ignored and reported in the widget tooltip. `cache_ttl_seconds` controls how long USB drive/phone results are cached (default `10`, range `0`–`3600`; `0` refreshes on every run); `DEVICE_STATUS_CACHE_TTL` or `--cache-ttl` overrides the TTL from config.
+
+The `display` block controls bar presentation: `compact_mode` (`full`, `icons`, or `count`), `max_items` (`0` = unlimited; extra devices collapse into `+K`), `max_label_length` (`0` = unlimited; truncates labels with `…`), `separator`, `no_color` (render the bar label without inline color spans), `empty_label`, `hide_when_empty` (emit an empty compact label so YASB can hide the widget), `show_cache_age` (append cache age to the tooltip), and `label_template`. A label template supports `{icon}`, `{name}`, `{port}`, `{label}` (`name (port)`), `{kind}` (`board`, `drive`, or `phone`), and literal braces as `{{` / `}}`. Templates apply in `full` compact mode only, replace the default icon-plus-label chip, are HTML-escaped, and are truncated by `max_label_length` after token expansion; `icons` and `count` modes ignore them. Command-line options override config values.
+
+The optional `ignore` block filters devices after detection so they are excluded from the bar, tooltip, plain/JSON output and device counts: `ports` (for example `COM4`), `vids`/`pids` (hex, `0x` optional), `serials`, `names`, `drive_letters` (for example `E:`), `container_ids`, `pnp_classes` (phone PnP class such as `WPD` or `AppleUSB`), and `kinds` (`board`, `drive`, or `phone`). String fields are case-insensitive and support `*` and `?` wildcards (for example `COM*`, `*phone*`). `--doctor` reports how many devices were filtered.
+
+The `theme` block overrides category icon/color defaults for boards, removable and external drives, Android and iPhone devices, plus `text`, `overflow`, and `separator` colors. Command-line display flags work with the theme; `--no-color` removes all inline color spans.
+
+The USB drive/phone cache is validated against a native Windows USB topology signature and the active theme, so plugging or unplugging a device or changing theme config triggers a synchronous rescan on the next poll instead of waiting for the TTL. When the cache only expires normally, `device_status` returns the cached result immediately and refreshes in a detached background process (stale-while-revalidate), keeping polls fast. Phone PnP nodes are enumerated natively through CfgMgr32 instead of a WMI query. Run `device_status.exe --watch` to keep the cache fresh in a resident loop that listens for `WM_DEVICECHANGE` on USB/WPD interfaces, uses a ten-second light refresh for drive free space and WPD phone storage, and uses a two-second timer for TTL refreshes and as a fallback. `--cache-path` or `DEVICE_STATUS_CACHE_PATH` isolates the cache file, and `--clear-cache` removes it.
 
 The JSON output includes `warnings` and `cache_age_seconds`. Scan warnings (for example if WMI or COM initialization fails) are appended to the tooltip. Run the tests with `cargo test --locked`.
 
@@ -396,14 +442,17 @@ device_status.exe --compact-mode icons
 device_status.exe --max-items 3 --max-label-length 24 --separator " | "
 device_status.exe --no-color --empty-label "None" --hide-when-empty
 device_status.exe --show-cache-age
+device_status.exe --label-template "{icon} {name} ({port})"
+device_status.exe --clear-cache
+device_status.exe --cache-path C:\temp\device_status_cache.json --cache-ttl 20
 device_status.exe --doctor           # fresh scan with timings, cache/config state and warnings
 device_status.exe --diagnose         # alias for --doctor
 device_status.exe --watch            # keep the extras cache fresh in a resident loop
 device_status.exe --debug            # debug diagnostics on stderr
-device_status.exe --config C:\path\to\config.json
+device_status.exe --config C:\path\to\config.toml
 ```
 
-`--format json` includes the structured `devices` array (kind, port, name, icon, color, IDs, manufacturer, serial, capacity, drive `volumes` and phone `storages`). The default `yasb` format keeps the `compact`, `count`, `tooltip`, `warnings`, and `cache_age_seconds` contract used by the bar. `--format waybar` emits `text` (uncolored compact label), Pango-escaped `tooltip`, and `class` (`has-devices` or `empty`). `--doctor` bypasses the cache, performs a fresh serial and USB scan, prints the USB snapshot and a storage/phone/WPD timing breakdown, and does not write the cache. `--watch` is optional; the normal command already refreshes in the background when its cache expires.
+`--format json` includes the structured `devices` array (kind, port, name, icon, color, IDs, manufacturer, serial, capacity, drive `volumes` and phone `storages`). The default `yasb` format keeps the `compact`, `count`, `tooltip`, `warnings`, and `cache_age_seconds` contract used by the bar. `--format waybar` emits `text` (uncolored compact label), Pango-escaped `tooltip`, and `class` (`has-devices` or `empty`). `--doctor` bypasses the cache, performs a fresh serial and USB scan, prints effective display/theme/ignore settings with their source (`default`, `config`, `environment`, or `cli`), the loaded config format, cache signature and refresh-state diagnostics, the USB snapshot and a storage/phone/WPD timing breakdown, and does not write the cache. `--watch` is optional; the normal command already refreshes in the background when its cache expires. The installer can optionally register a hidden logon watcher with `-InstallWatcher`.
 
 ---
 

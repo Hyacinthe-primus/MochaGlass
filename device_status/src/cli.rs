@@ -1,14 +1,10 @@
-use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::path::PathBuf;
 
-use crate::cache::{cache_path, current_unix_seconds, read_cache, CACHE_VERSION};
-use crate::config::{filter_ignored, load_config};
-use crate::detect::{detect_usb_extras_timed, resolve_serial_ports};
-use crate::format::{
-    device_label, kind_label, sort_devices, storage_summary, vid_pid, volume_summary, OutputFormat,
+use crate::config::{LoadedConfig, MAX_CACHE_TTL_SECONDS};
+use crate::format::OutputFormat;
+use crate::model::{
+    label_template_error, CompactMode, DisplayOptions, DisplaySources, ValueSource,
 };
-use crate::model::{CompactMode, DisplayOptions};
-use crate::platform::usb_device_signature;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CliOptions {
@@ -25,6 +21,11 @@ pub(crate) struct CliOptions {
     pub(crate) empty_label: Option<String>,
     pub(crate) hide_when_empty: bool,
     pub(crate) show_cache_age: bool,
+    pub(crate) label_template: Option<String>,
+    pub(crate) refresh_cache: bool,
+    pub(crate) clear_cache: bool,
+    pub(crate) cache_path: Option<PathBuf>,
+    pub(crate) cache_ttl: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -88,6 +89,11 @@ where
         empty_label: None,
         hide_when_empty: false,
         show_cache_age: false,
+        label_template: None,
+        refresh_cache: false,
+        clear_cache: false,
+        cache_path: None,
+        cache_ttl: None,
     };
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -100,6 +106,8 @@ where
             "--no-color" => options.no_color = true,
             "--hide-when-empty" => options.hide_when_empty = true,
             "--show-cache-age" => options.show_cache_age = true,
+            "--refresh-cache" => options.refresh_cache = true,
+            "--clear-cache" => options.clear_cache = true,
             "--format" => {
                 let value = next_value(&mut iter, "--format")?;
                 options.format = parse_format(&value)?;
@@ -122,12 +130,27 @@ where
             "--empty-label" => {
                 options.empty_label = Some(next_value(&mut iter, "--empty-label")?);
             }
+            "--label-template" => {
+                let value = next_value(&mut iter, "--label-template")?;
+                options.label_template = Some(parse_label_template(&value)?);
+            }
             "--config" => {
                 let value = next_value(&mut iter, "--config")?;
                 if value.trim().is_empty() {
                     return Err("--config requires a non-empty path".to_string());
                 }
                 options.config = Some(PathBuf::from(value));
+            }
+            "--cache-path" => {
+                let value = next_value(&mut iter, "--cache-path")?;
+                if value.trim().is_empty() {
+                    return Err("--cache-path requires a non-empty path".to_string());
+                }
+                options.cache_path = Some(PathBuf::from(value));
+            }
+            "--cache-ttl" => {
+                let value = next_value(&mut iter, "--cache-ttl")?;
+                options.cache_ttl = Some(parse_cache_ttl(&value)?);
             }
             other if other.starts_with("--format=") => {
                 let value = &other["--format=".len()..];
@@ -151,6 +174,10 @@ where
             other if other.starts_with("--empty-label=") => {
                 options.empty_label = Some(other["--empty-label=".len()..].to_string());
             }
+            other if other.starts_with("--label-template=") => {
+                let value = &other["--label-template=".len()..];
+                options.label_template = Some(parse_label_template(value)?);
+            }
             other if other.starts_with("--config=") => {
                 let value = &other["--config=".len()..];
                 if value.trim().is_empty() {
@@ -158,175 +185,107 @@ where
                 }
                 options.config = Some(PathBuf::from(value));
             }
+            other if other.starts_with("--cache-path=") => {
+                let value = &other["--cache-path=".len()..];
+                if value.trim().is_empty() {
+                    return Err("--cache-path requires a non-empty path".to_string());
+                }
+                options.cache_path = Some(PathBuf::from(value));
+            }
+            other if other.starts_with("--cache-ttl=") => {
+                let value = &other["--cache-ttl=".len()..];
+                options.cache_ttl = Some(parse_cache_ttl(value)?);
+            }
             other => return Err(format!("unknown argument: {}", other)),
         }
     }
     Ok(CliOutcome::Run(options))
 }
 
-pub(crate) fn apply_display_overrides(display: &mut DisplayOptions, options: &CliOptions) {
+fn parse_label_template(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("--label-template requires a non-empty template".to_string());
+    }
+    if let Some(err) = label_template_error(trimmed) {
+        return Err(format!("invalid --label-template: {}", err));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn parse_cache_ttl(value: &str) -> Result<u64, String> {
+    let ttl = value
+        .parse::<u64>()
+        .map_err(|_| format!("--cache-ttl expects seconds, got {:?}", value))?;
+    if ttl > MAX_CACHE_TTL_SECONDS {
+        return Err(format!(
+            "--cache-ttl must be between 0 and {} seconds",
+            MAX_CACHE_TTL_SECONDS
+        ));
+    }
+    Ok(ttl)
+}
+
+pub(crate) fn resolve_runtime_overrides(config: &mut LoadedConfig, options: &CliOptions) {
+    if let Some(ttl) = options.cache_ttl {
+        config.cache_ttl_seconds = ttl;
+        config.cache_ttl_source = ValueSource::Cli;
+    }
+}
+
+pub(crate) fn apply_display_overrides_tracked(
+    display: &mut DisplayOptions,
+    sources: &mut DisplaySources,
+    options: &CliOptions,
+) {
     if let Some(mode) = options.compact_mode {
         display.compact_mode = mode;
+        sources.compact_mode = ValueSource::Cli;
     }
     if let Some(value) = options.max_items {
         display.max_items = if value == 0 { None } else { Some(value) };
+        sources.max_items = ValueSource::Cli;
     }
     if let Some(value) = options.max_label_length {
         display.max_label_length = if value == 0 { None } else { Some(value) };
+        sources.max_label_length = ValueSource::Cli;
     }
     if let Some(separator) = &options.separator {
         display.separator = separator.clone();
+        sources.separator = ValueSource::Cli;
     }
     if options.no_color {
         display.no_color = true;
+        sources.no_color = ValueSource::Cli;
     }
     if let Some(label) = &options.empty_label {
         display.empty_label = label.clone();
+        sources.empty_label = ValueSource::Cli;
     }
     if options.hide_when_empty {
         display.hide_when_empty = true;
+        sources.hide_when_empty = ValueSource::Cli;
     }
     if options.show_cache_age {
         display.show_cache_age = true;
+        sources.show_cache_age = ValueSource::Cli;
     }
+    if let Some(template) = &options.label_template {
+        display.label_template = Some(template.clone());
+        sources.label_template = ValueSource::Cli;
+    }
+}
+
+pub(crate) fn apply_display_overrides(display: &mut DisplayOptions, options: &CliOptions) {
+    let mut sources = DisplaySources::default();
+    apply_display_overrides_tracked(display, &mut sources, options);
 }
 
 pub(crate) fn print_help() {
     println!(
-        "device_status {}\n\nUSAGE:\n    device_status [OPTIONS]\n\nOPTIONS:\n    --format <yasb|json|plain|waybar>  Output format (default: yasb)\n    --compact-mode <full|icons|count>  Bar chip style (default: full)\n    --max-items <N>                    Show at most N devices, then +K (0 = unlimited)\n    --max-label-length <N>             Truncate device labels to N chars (0 = unlimited)\n    --separator <text>                 Separator between chips (default: \" \u{2022} \")\n    --no-color                         Emit bar labels without inline colors\n    --empty-label <text>               Label when no devices are connected\n    --hide-when-empty                  Emit an empty compact label when no devices\n    --show-cache-age                   Add cache age to the tooltip\n    --doctor, --diagnose               Print a fresh diagnostic report and exit\n    --watch                            Keep the cache fresh in the background\n    --debug                            Print debug diagnostics to stderr\n    --config <path>                    Use a specific config file\n    -h, --help                         Print help\n    -V, --version                      Print version\n\nENVIRONMENT:\n    DEVICE_STATUS_CONFIG   Override the config file path\n    DEVICE_STATUS_DEBUG    Enable debug output (same as --debug)\n\nDefault config: %USERPROFILE%\\.config\\device_status\\config.json",
+        "device_status {}\n\nUSAGE:\n    device_status [OPTIONS]\n\nOPTIONS:\n    --format <yasb|json|plain|waybar>  Output format (default: yasb)\n    --compact-mode <full|icons|count>  Bar chip style (default: full)\n    --max-items <N>                    Show at most N devices, then +K (0 = unlimited)\n    --max-label-length <N>             Truncate device labels to N chars (0 = unlimited)\n    --separator <text>                 Separator between chips (default: \" \u{2022} \")\n    --no-color                         Emit bar labels without inline colors\n    --empty-label <text>               Label when no devices are connected\n    --hide-when-empty                  Emit an empty compact label when no devices\n    --show-cache-age                   Add cache age to the tooltip\n    --label-template <text>            Custom chip template using {{icon}}, {{name}}, {{port}}, {{label}}, {{kind}}\n    --clear-cache                      Remove the cached drive/phone results and exit\n    --cache-path <path>                Override the cache file path\n    --cache-ttl <seconds>              Override the cache TTL (0-3600)\n    --doctor, --diagnose               Print a fresh diagnostic report and exit\n    --watch                            Keep the cache fresh in the background\n    --debug                            Print debug diagnostics to stderr\n    --config <path>                    Use a specific config file (.json or .toml)\n    -h, --help                         Print help\n    -V, --version                      Print version\n\nENVIRONMENT:\n    DEVICE_STATUS_CONFIG     Override the config file path (.json or .toml)\n    DEVICE_STATUS_CACHE_PATH Override the cache file path\n    DEVICE_STATUS_CACHE_TTL  Override the cache TTL in seconds\n    DEVICE_STATUS_DEBUG      Enable debug output (same as --debug)\n\nDefault config: %USERPROFILE%\\.config\\device_status\\config.toml (or config.json)",
         env!("CARGO_PKG_VERSION")
     );
-}
-
-pub(crate) fn run_doctor(config_override: Option<&Path>) -> i32 {
-    println!("device_status {}", env!("CARGO_PKG_VERSION"));
-    let config = load_config(config_override);
-    let config_status = match (&config.path, config.found, config.valid) {
-        (None, _, _) => "default path unavailable (using defaults)".to_string(),
-        (Some(path), false, _) => {
-            if config.warnings.is_empty() {
-                format!("not found (using defaults): {}", path.display())
-            } else {
-                format!("not found: {}", path.display())
-            }
-        }
-        (Some(path), true, true) => format!(
-            "loaded {} board override(s) from {}",
-            config.overrides.len(),
-            path.display()
-        ),
-        (Some(path), true, false) => format!("invalid: {}", path.display()),
-    };
-    println!("Config     : {}", config_status);
-    println!("Cache TTL  : {}s", config.cache_ttl_seconds);
-    println!(
-        "USB snapshot: {}",
-        usb_device_signature().unwrap_or_else(|| "unavailable".to_string())
-    );
-
-    let cache_path = cache_path();
-    match read_cache(&cache_path) {
-        Some(cache) => {
-            let now = current_unix_seconds();
-            let age = now.saturating_sub(cache.timestamp);
-            let schema = if cache.version == CACHE_VERSION {
-                "current"
-            } else {
-                "stale schema"
-            };
-            println!(
-                "Cache      : {} (version {}, {}, age {}s, {} device(s), {} warning(s))",
-                cache_path.display(),
-                cache.version,
-                schema,
-                age,
-                cache.devices.len(),
-                cache.warnings.len()
-            );
-        }
-        None => println!(
-            "Cache      : {} (missing or unreadable)",
-            cache_path.display()
-        ),
-    }
-
-    let serial_start = Instant::now();
-    let (mut devices, serial_warnings) = resolve_serial_ports(&config.overrides);
-    let serial_elapsed = serial_start.elapsed();
-    let serial_count = devices.len();
-    let mut warnings = config.warnings;
-    warnings.extend(serial_warnings);
-
-    let extras_start = Instant::now();
-    let (extras, extra_warnings, timings) = detect_usb_extras_timed();
-    let extras_elapsed = extras_start.elapsed();
-    let extras_count = extras.len();
-    warnings.extend(extra_warnings);
-    devices.extend(extras);
-    let ignored = filter_ignored(&mut devices, &config.ignore);
-    sort_devices(&mut devices);
-
-    println!(
-        "Serial scan: {:.1} ms, {} device(s)",
-        serial_elapsed.as_secs_f64() * 1000.0,
-        serial_count
-    );
-    println!(
-        "USB scan   : {:.1} ms, {} device(s) [storage {:.1} ms, phones {:.1} ms, WPD {:.1} ms]",
-        extras_elapsed.as_secs_f64() * 1000.0,
-        extras_count,
-        timings.storage_ms,
-        timings.phones_ms,
-        timings.wpd_ms
-    );
-    println!("Ignored    : {} device(s)", ignored);
-    println!("Devices ({}):", devices.len());
-    for device in &devices {
-        println!("  [{}] {}", kind_label(device.kind), device_label(device));
-        let mut details = Vec::new();
-        if let Some(manufacturer) = &device.manufacturer {
-            details.push(format!("manufacturer={}", manufacturer));
-        }
-        if let Some(vid_pid) = vid_pid(device) {
-            details.push(format!("vid:pid={}", vid_pid));
-        }
-        if let Some(capacity) = &device.capacity {
-            details.push(format!("capacity={}", capacity));
-        }
-        if let Some(serial) = &device.serial {
-            details.push(format!("serial={}", serial));
-        }
-        if !device.volumes.is_empty() {
-            let volumes = device
-                .volumes
-                .iter()
-                .map(volume_summary)
-                .collect::<Vec<_>>()
-                .join("; ");
-            details.push(format!("volumes=[{}]", volumes));
-        }
-        if !device.storages.is_empty() {
-            let storages = device
-                .storages
-                .iter()
-                .map(storage_summary)
-                .collect::<Vec<_>>()
-                .join("; ");
-            details.push(format!("storages=[{}]", storages));
-        }
-        if !details.is_empty() {
-            println!("      {}", details.join(", "));
-        }
-    }
-    if warnings.is_empty() {
-        println!("Warnings   : none");
-    } else {
-        println!("Warnings ({}):", warnings.len());
-        for warning in &warnings {
-            println!("  - {}", warning);
-        }
-    }
-    0
 }
 
 #[cfg(test)]
@@ -353,6 +312,11 @@ mod tests {
             empty_label: None,
             hide_when_empty: false,
             show_cache_age: false,
+            label_template: None,
+            refresh_cache: false,
+            clear_cache: false,
+            cache_path: None,
+            cache_ttl: None,
         }
     }
 
@@ -421,6 +385,8 @@ mod tests {
             "None",
             "--hide-when-empty",
             "--show-cache-age",
+            "--label-template",
+            "{icon} {name} ({port})",
         ]));
         let Ok(CliOutcome::Run(options)) = parsed else {
             panic!("expected run options, got {parsed:?}");
@@ -434,6 +400,34 @@ mod tests {
         assert_eq!(options.empty_label.as_deref(), Some("None"));
         assert!(options.hide_when_empty);
         assert!(options.show_cache_age);
+        assert_eq!(
+            options.label_template.as_deref(),
+            Some("{icon} {name} ({port})")
+        );
+    }
+
+    #[test]
+    fn parse_args_parses_cache_controls() {
+        let parsed = parse_args(cli_args(&[
+            "--clear-cache",
+            "--cache-path=isolated.json",
+            "--cache-ttl",
+            "30",
+        ]));
+        let Ok(CliOutcome::Run(options)) = parsed else {
+            panic!("expected run options, got {parsed:?}");
+        };
+        assert!(options.clear_cache);
+        assert_eq!(options.cache_path, Some(PathBuf::from("isolated.json")));
+        assert_eq!(options.cache_ttl, Some(30));
+        assert_eq!(
+            parse_args(cli_args(&["--refresh-cache"])),
+            Ok(CliOutcome::Run({
+                let mut expected = default_cli();
+                expected.refresh_cache = true;
+                expected
+            }))
+        );
     }
 
     #[test]
@@ -481,6 +475,13 @@ mod tests {
         assert!(parse_args(cli_args(&["--empty-label"])).is_err());
         assert!(parse_args(cli_args(&["--config"])).is_err());
         assert!(parse_args(cli_args(&["--config="])).is_err());
+        assert!(parse_args(cli_args(&["--cache-path"])).is_err());
+        assert!(parse_args(cli_args(&["--cache-path="])).is_err());
+        assert!(parse_args(cli_args(&["--cache-ttl", "abc"])).is_err());
+        assert!(parse_args(cli_args(&["--cache-ttl", "3601"])).is_err());
+        assert!(parse_args(cli_args(&["--label-template"])).is_err());
+        assert!(parse_args(cli_args(&["--label-template="])).is_err());
+        assert!(parse_args(cli_args(&["--label-template", "{bogus}"])).is_err());
         assert!(parse_args(cli_args(&["--unknown"])).is_err());
     }
 }

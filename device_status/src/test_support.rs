@@ -15,6 +15,7 @@ pub(crate) fn board(port: &str, name: &str) -> DeviceInfo {
         capacity: None,
         volumes: Vec::new(),
         storages: Vec::new(),
+        container_id: None,
     }
 }
 
@@ -33,6 +34,7 @@ pub(crate) fn drive(port: &str, name: &str) -> DeviceInfo {
         capacity: None,
         volumes: Vec::new(),
         storages: Vec::new(),
+        container_id: None,
     }
 }
 
@@ -51,5 +53,6 @@ pub(crate) fn phone(name: &str) -> DeviceInfo {
         capacity: None,
         volumes: Vec::new(),
         storages: Vec::new(),
+        container_id: None,
     }
 }

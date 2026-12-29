@@ -1,0 +1,25 @@
+cache_ttl_seconds = 15
+
+[display]
+compact_mode = "full"
+max_items = 2
+separator = " | "
+label_template = "{icon} {name} ({port})"
+show_cache_age = true
+
+[theme]
+board = { icon = "B", color = "#112233" }
+text = { color = "#445566" }
+overflow = { color = "#556677" }
+separator = { color = "#667788" }
+
+[ignore]
+ports = ["COM?"]
+names = ["*fixture*"]
+kinds = ["drive"]
+
+[[boards]]
+port = "COM6"
+name = "TM"
+icon = "T"
+color = "#f9e2af"

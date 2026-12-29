@@ -3,13 +3,17 @@ mod cli;
 mod config;
 mod debug;
 mod detect;
+mod doctor;
 mod format;
 mod model;
 mod platform;
 #[cfg(test)]
 mod test_support;
 
-use cli::{apply_display_overrides, parse_args, print_help, run_doctor, CliOptions, CliOutcome};
+use cli::{
+    apply_display_overrides, parse_args, print_help, resolve_runtime_overrides, CliOptions,
+    CliOutcome,
+};
 use config::{filter_ignored, load_config};
 use detect::resolve_serial_ports;
 use format::{format_output, sort_devices, OutputFormat};
@@ -20,11 +24,6 @@ enum Outcome {
 }
 
 fn main() {
-    if std::env::args().skip(1).any(|arg| arg == "--refresh-cache") {
-        cache::refresh_cache_now();
-        return;
-    }
-
     let outcome = match parse_args(std::env::args().skip(1)) {
         Ok(outcome) => outcome,
         Err(err) => {
@@ -45,6 +44,9 @@ fn main() {
         CliOutcome::Run(options) => options,
     };
     debug::set_debug(options.debug);
+    if let Some(path) = &options.cache_path {
+        cache::set_cache_path_override(Some(path.clone()));
+    }
     let format = options.format;
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(options)));
@@ -59,23 +61,43 @@ fn main() {
 }
 
 fn run(options: CliOptions) -> Outcome {
+    let mut config = load_config(options.config.as_deref());
+    resolve_runtime_overrides(&mut config, &options);
+    let config_path_for_refresh = config.path.clone().filter(|path| path.exists());
+
+    if options.clear_cache {
+        let removed = cache::clear_cache();
+        if !options.doctor && !options.watch && !options.refresh_cache {
+            let path = cache::cache_path();
+            return Outcome::Output(if removed {
+                format!("Cache cleared: {}", path.display())
+            } else {
+                format!("Cache already empty: {}", path.display())
+            });
+        }
+    }
+    if options.refresh_cache {
+        let refreshed = cache::refresh_cache_now(&config.theme);
+        return Outcome::Exit(if refreshed { 0 } else { 1 });
+    }
     if options.watch {
-        let config = load_config(options.config.as_deref());
-        return Outcome::Exit(cache::watch_loop(config.cache_ttl_seconds));
+        return Outcome::Exit(cache::watch_loop(config.cache_ttl_seconds, &config.theme));
     }
     if options.doctor {
-        return Outcome::Exit(run_doctor(options.config.as_deref()));
+        return Outcome::Exit(doctor::run_doctor(&options));
     }
 
-    let config = load_config(options.config.as_deref());
     let mut display = config.display;
     apply_display_overrides(&mut display, &options);
-    let (mut devices, serial_warnings) = resolve_serial_ports(&config.overrides);
+    let (mut devices, serial_warnings) = resolve_serial_ports(&config.overrides, &config.theme);
     let mut warnings = config.warnings;
     warnings.extend(serial_warnings);
 
-    let (mut extras, extra_warnings, cache_age_seconds) =
-        cache::get_usb_extras_throttled(config.cache_ttl_seconds);
+    let (mut extras, extra_warnings, cache_age_seconds) = cache::get_usb_extras_throttled(
+        config.cache_ttl_seconds,
+        &config.theme,
+        config_path_for_refresh.as_deref(),
+    );
     warnings.extend(extra_warnings);
     devices.append(&mut extras);
     let ignored = filter_ignored(&mut devices, &config.ignore);
@@ -103,5 +125,31 @@ fn fallback_output(format: OutputFormat) -> String {
             "{\"text\":\"Scan error\",\"tooltip\":\"Internal device scan error\",\"class\":\"error\"}"
                 .to_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_outputs_match_golden_fixtures() {
+        let yasb: serde_json::Value =
+            serde_json::from_str(&fallback_output(OutputFormat::Yasb)).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/expected_fallback_yasb.json")).unwrap();
+        assert_eq!(yasb, expected);
+
+        let waybar: serde_json::Value =
+            serde_json::from_str(&fallback_output(OutputFormat::Waybar)).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/expected_fallback_waybar.json"))
+                .unwrap();
+        assert_eq!(waybar, expected);
+
+        assert_eq!(
+            fallback_output(OutputFormat::Plain),
+            "warning: internal device scan error"
+        );
     }
 }

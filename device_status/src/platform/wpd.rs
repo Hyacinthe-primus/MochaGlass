@@ -5,6 +5,21 @@ use crate::model::{format_size, PhoneStorage};
 
 pub(crate) const WPD_QUERY_TIMEOUT_MILLIS: u64 = 1500;
 
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct WpdStorageQuery {
+    pub(crate) storages: Vec<PhoneStorage>,
+    pub(crate) error: Option<String>,
+}
+
+impl WpdStorageQuery {
+    fn failure(reason: &str) -> Self {
+        Self {
+            storages: Vec::new(),
+            error: Some(reason.to_string()),
+        }
+    }
+}
+
 #[cfg(windows)]
 fn wpd_pwstr_to_string(ptr: windows::core::PWSTR) -> Option<String> {
     if ptr.0.is_null() {
@@ -101,7 +116,7 @@ fn wpd_device_key(value: &str) -> String {
 }
 
 #[cfg(windows)]
-fn wpd_phone_storages(device_id: &str) -> Vec<PhoneStorage> {
+fn wpd_phone_storages(device_id: &str) -> WpdStorageQuery {
     use windows::core::PCWSTR;
     use windows::Win32::Devices::PortableDevices::{
         IPortableDevice, IPortableDeviceManager, IPortableDeviceValues, PortableDevice,
@@ -114,14 +129,14 @@ fn wpd_phone_storages(device_id: &str) -> Vec<PhoneStorage> {
         if debug_enabled() {
             eprintln!("[debug] WPD storage: empty device id");
         }
-        return Vec::new();
+        return WpdStorageQuery::failure("device id unavailable");
     }
 
     let Ok(manager) = wpd_create_com::<IPortableDeviceManager>(&PortableDeviceManager) else {
         if debug_enabled() {
             eprintln!("[debug] WPD storage: could not create device manager");
         }
-        return Vec::new();
+        return WpdStorageQuery::failure("WPD device manager unavailable");
     };
     let wpd_id = wpd_device_ids(&manager)
         .into_iter()
@@ -130,11 +145,11 @@ fn wpd_phone_storages(device_id: &str) -> Vec<PhoneStorage> {
         if debug_enabled() {
             eprintln!("[debug] WPD storage: no WPD device matches {:?}", device_id);
         }
-        return Vec::new();
+        return WpdStorageQuery::failure("phone not exposed by WPD");
     };
 
     let Ok(client_info) = wpd_create_com::<IPortableDeviceValues>(&PortableDeviceValues) else {
-        return Vec::new();
+        return WpdStorageQuery::failure("WPD client setup failed");
     };
     let client_name = wpd_wide("device_status");
     if unsafe { client_info.SetStringValue(&WPD_CLIENT_NAME, PCWSTR(client_name.as_ptr())) }
@@ -145,39 +160,52 @@ fn wpd_phone_storages(device_id: &str) -> Vec<PhoneStorage> {
         if debug_enabled() {
             eprintln!("[debug] WPD storage: could not build client info");
         }
-        return Vec::new();
+        return WpdStorageQuery::failure("WPD client setup failed");
     }
 
     let Ok(device) = wpd_create_com::<IPortableDevice>(&PortableDevice) else {
         if debug_enabled() {
             eprintln!("[debug] WPD storage: could not create portable device");
         }
-        return Vec::new();
+        return WpdStorageQuery::failure("WPD device unavailable");
     };
     let wpd_id_wide = wpd_wide(&wpd_id);
     if let Err(err) = unsafe { device.Open(PCWSTR(wpd_id_wide.as_ptr()), &client_info) } {
         if debug_enabled() {
             eprintln!("[debug] WPD storage: open failed: {}", err);
         }
-        return Vec::new();
+        return WpdStorageQuery::failure(
+            "could not open device (locked or not in file-transfer mode)",
+        );
     }
 
-    let storages = wpd_enumerate_storages(&device);
+    let result = match wpd_enumerate_storages(&device) {
+        Ok(storages) => WpdStorageQuery {
+            storages,
+            error: None,
+        },
+        Err(reason) => WpdStorageQuery::failure(reason),
+    };
     let _ = unsafe { device.Close() };
     if debug_enabled() {
         eprintln!(
-            "[debug] WPD storage: found {} storage object(s) for {:?}",
-            storages.len(),
-            wpd_id
+            "[debug] WPD storage: found {} storage object(s) for {:?}{}",
+            result.storages.len(),
+            wpd_id,
+            result
+                .error
+                .as_deref()
+                .map(|reason| format!(" (error: {})", reason))
+                .unwrap_or_default()
         );
     }
-    storages
+    result
 }
 
 #[cfg(windows)]
 fn wpd_enumerate_storages(
     device: &windows::Win32::Devices::PortableDevices::IPortableDevice,
-) -> Vec<PhoneStorage> {
+) -> Result<Vec<PhoneStorage>, &'static str> {
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Devices::PortableDevices::{
         IPortableDeviceKeyCollection, IPortableDeviceValues, PortableDeviceKeyCollection,
@@ -187,15 +215,15 @@ fn wpd_enumerate_storages(
     };
 
     let Ok(content) = (unsafe { device.Content() }) else {
-        return Vec::new();
+        return Err("device content unavailable");
     };
     let Ok(properties) = (unsafe { content.Properties() }) else {
-        return Vec::new();
+        return Err("device properties unavailable");
     };
     let Ok(keys_basic) =
         wpd_create_com::<IPortableDeviceKeyCollection>(&PortableDeviceKeyCollection)
     else {
-        return Vec::new();
+        return Err("WPD key setup failed");
     };
     for key in [
         &WPD_OBJECT_NAME,
@@ -203,17 +231,17 @@ fn wpd_enumerate_storages(
         &WPD_FUNCTIONAL_OBJECT_CATEGORY,
     ] {
         if unsafe { keys_basic.Add(key) }.is_err() {
-            return Vec::new();
+            return Err("WPD key setup failed");
         }
     }
     let Ok(keys_storage) =
         wpd_create_com::<IPortableDeviceKeyCollection>(&PortableDeviceKeyCollection)
     else {
-        return Vec::new();
+        return Err("WPD key setup failed");
     };
     for key in [&WPD_STORAGE_CAPACITY, &WPD_STORAGE_FREE_SPACE_IN_BYTES] {
         if unsafe { keys_storage.Add(key) }.is_err() {
-            return Vec::new();
+            return Err("WPD key setup failed");
         }
     }
 
@@ -294,20 +322,20 @@ fn wpd_enumerate_storages(
         }
     }
 
-    storages
+    Ok(storages)
 }
 
 #[cfg(not(windows))]
-fn wpd_phone_storages(_device_id: &str) -> Vec<PhoneStorage> {
-    Vec::new()
+fn wpd_phone_storages(_device_id: &str) -> WpdStorageQuery {
+    WpdStorageQuery::default()
 }
 
 pub(crate) fn wpd_phone_storages_with_timeout(
     device_id: &str,
     timeout: Duration,
-) -> Vec<PhoneStorage> {
+) -> WpdStorageQuery {
     if device_id.trim().is_empty() {
-        return Vec::new();
+        return WpdStorageQuery::default();
     }
     let device_id = device_id.to_string();
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -317,18 +345,22 @@ pub(crate) fn wpd_phone_storages_with_timeout(
         let _ = sender.send(wpd_phone_storages(&device_id));
     });
     match receiver.recv_timeout(timeout) {
-        Ok(storages) => {
+        Ok(query) => {
             let _ = handle.join();
-            storages
+            query
         }
-        Err(_) => {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             if debug_enabled() {
                 eprintln!(
                     "[debug] WPD storage query timed out after {} ms",
                     timeout.as_millis()
                 );
             }
-            Vec::new()
+            WpdStorageQuery::failure("query timed out (phone locked or not in file-transfer mode)")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = handle.join();
+            WpdStorageQuery::failure("WPD query failed")
         }
     }
 }

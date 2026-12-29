@@ -1,0 +1,9 @@
+{
+  "compact": "No device",
+  "count": 0,
+  "tooltip": "No device detected\n\nWarnings:\n  - Fixture warning\n\nCache: 42s ago",
+  "warnings": [
+    "Fixture warning"
+  ],
+  "cache_age_seconds": 42
+}

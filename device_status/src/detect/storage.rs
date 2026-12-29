@@ -5,15 +5,15 @@ use wmi::{COMLibrary, WMIConnection};
 
 use crate::debug::debug_enabled;
 use crate::format::compare_drive_ports;
-use crate::model::{clean_opt, format_size, DeviceInfo, DeviceKind, VolumeInfo};
+use crate::model::{clean_opt, format_size, DeviceInfo, DeviceKind, Theme, VolumeInfo};
 use crate::platform::device_container_id;
 
 use super::extract_serial;
 
-fn drive_style(kind: &str) -> (&'static str, &'static str) {
+fn drive_style(kind: &str, theme: &Theme) -> (String, String) {
     match kind {
-        "usb_drive" => ("\u{f129f}", "#94e2d5"),
-        _ => ("\u{f02ca}", "#fab387"),
+        "usb_drive" => theme.drive_removable.resolve("\u{f129f}", "#94e2d5"),
+        _ => theme.drive_external.resolve("\u{f02ca}", "#fab387"),
     }
 }
 
@@ -33,6 +33,35 @@ struct DiskDriveRow {
     #[serde(default)]
     pnp_device_id: Option<String>,
     #[serde(default)]
+    manufacturer: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "PascalCase")]
+struct PhysicalDiskRow {
+    #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
+    bus_type: Option<u16>,
+    #[serde(default)]
+    media_type: Option<u16>,
+    #[serde(default)]
+    serial_number: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    friendly_name: Option<String>,
+    #[serde(default)]
+    manufacturer: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PhysicalDiskInfo {
+    bus_type: Option<u16>,
+    media_type: Option<u16>,
+    serial: Option<String>,
+    size: Option<u64>,
+    friendly_name: Option<String>,
     manufacturer: Option<String>,
 }
 
@@ -72,96 +101,180 @@ pub(crate) struct StorageScan {
     pub(crate) container_index: HashMap<String, usize>,
 }
 
+fn query_physical_disks(
+    com_con: COMLibrary,
+    warnings: &mut Vec<String>,
+) -> HashMap<i32, PhysicalDiskInfo> {
+    // BusType 7 = USB, queried from the Storage namespace (more reliable
+    // than Win32_DiskDrive.InterfaceType for drives behind a USB enclosure).
+    let mut physical_disks = HashMap::new();
+    let storage_con =
+        match WMIConnection::with_namespace_path("ROOT\\Microsoft\\Windows\\Storage", com_con) {
+            Ok(con) => con,
+            Err(err) => {
+                warnings.push(format!(
+                    "Storage namespace unavailable; using interface-type fallback: {}",
+                    err
+                ));
+                return physical_disks;
+            }
+        };
+    let rows: Result<Vec<PhysicalDiskRow>, _> = storage_con.raw_query(
+        "SELECT DeviceId, BusType, MediaType, SerialNumber, Size, FriendlyName, \
+         Manufacturer FROM MSFT_PhysicalDisk",
+    );
+    match rows {
+        Ok(rows) => {
+            for row in rows {
+                let Some(index) = row
+                    .device_id
+                    .and_then(|value| value.trim().parse::<i32>().ok())
+                else {
+                    continue;
+                };
+                physical_disks.insert(
+                    index,
+                    PhysicalDiskInfo {
+                        bus_type: row.bus_type,
+                        media_type: row.media_type,
+                        serial: clean_opt(row.serial_number),
+                        size: row.size,
+                        friendly_name: clean_opt(row.friendly_name),
+                        manufacturer: clean_opt(row.manufacturer),
+                    },
+                );
+            }
+        }
+        Err(err) => warnings.push(format!(
+            "Storage query failed; using interface-type fallback: {}",
+            err
+        )),
+    }
+    physical_disks
+}
+
+fn query_disk_drives(wmi_con: &WMIConnection, warnings: &mut Vec<String>) -> Vec<DiskDriveRow> {
+    match wmi_con.raw_query(
+        "SELECT Model, Size, MediaType, Index, InterfaceType, PNPDeviceID, Manufacturer \
+         FROM Win32_DiskDrive",
+    ) {
+        Ok(rows) => rows,
+        Err(err) => {
+            warnings.push(format!("Disk drive query failed: {}", err));
+            Vec::new()
+        }
+    }
+}
+
+fn disk_is_usb(disk: &DiskDriveRow, usb_physical_disk_indices: &HashSet<i32>) -> bool {
+    disk.index
+        .map(|index| usb_physical_disk_indices.contains(&index))
+        .unwrap_or(false)
+        || disk.interface_type.as_deref() == Some("USB")
+        || disk
+            .pnp_device_id
+            .as_deref()
+            .map(|id| id.to_uppercase().starts_with("USBSTOR"))
+            .unwrap_or(false)
+}
+
+fn lookup_volumes(
+    letters: &[String],
+    logical_volumes: &HashMap<String, VolumeInfo>,
+) -> Vec<VolumeInfo> {
+    letters
+        .iter()
+        .map(|letter| {
+            logical_volumes
+                .get(&letter.to_uppercase())
+                .cloned()
+                .unwrap_or_else(|| VolumeInfo {
+                    letter: letter.clone(),
+                    label: None,
+                    file_system: None,
+                    capacity: None,
+                    free_space: None,
+                })
+        })
+        .collect()
+}
+
+struct DriveEntry {
+    device: DeviceInfo,
+    serial_key: Option<String>,
+    container_id: Option<String>,
+    raw_pnp_id: Option<String>,
+}
+
+fn build_drive_entry(
+    disk: DiskDriveRow,
+    physical: Option<&PhysicalDiskInfo>,
+    letters: Vec<String>,
+    logical_volumes: &HashMap<String, VolumeInfo>,
+    theme: &Theme,
+) -> DriveEntry {
+    let pnp_device_id = clean_opt(disk.pnp_device_id);
+    let container_id = pnp_device_id.as_deref().and_then(device_container_id);
+    let label = clean_opt(disk.model)
+        .or_else(|| physical.and_then(|info| info.friendly_name.clone()))
+        .unwrap_or_else(|| "USB Drive".to_string());
+    let disk_media = clean_opt(disk.media_type);
+    let media = combine_media(
+        disk_media.as_deref(),
+        physical.and_then(|info| physical_media_label(info.media_type)),
+    );
+    let kind = classify_drive(disk_media.as_deref());
+    let (icon, color) = drive_style(kind, theme);
+    let serial = physical
+        .and_then(|info| info.serial.clone())
+        .or_else(|| pnp_device_id.as_deref().and_then(extract_serial));
+    let serial_key = serial.as_deref().map(|value| value.to_uppercase());
+    let manufacturer = physical
+        .and_then(|info| info.manufacturer.clone())
+        .or_else(|| clean_opt(disk.manufacturer));
+    let volumes = lookup_volumes(&letters, logical_volumes);
+    let port = volumes
+        .iter()
+        .map(|volume| volume.letter.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let capacity = disk
+        .size
+        .or_else(|| physical.and_then(|info| info.size))
+        .map(format_size)
+        .or_else(|| volumes.iter().find_map(|volume| volume.capacity.clone()));
+
+    DriveEntry {
+        device: DeviceInfo {
+            kind: DeviceKind::Drive,
+            port,
+            name: label,
+            icon,
+            color,
+            vid: None,
+            pid: None,
+            manufacturer,
+            description: media,
+            serial: serial.clone(),
+            capacity,
+            volumes: volumes.clone(),
+            storages: Vec::new(),
+            container_id: container_id.clone(),
+        },
+        serial_key,
+        container_id,
+        raw_pnp_id: pnp_device_id,
+    }
+}
+
 pub(crate) fn scan_usb_storage(
     wmi_con: &WMIConnection,
     com_con: COMLibrary,
     warnings: &mut Vec<String>,
+    theme: &Theme,
 ) -> StorageScan {
-    let mut out = Vec::new();
-
-    #[derive(Deserialize, Debug)]
-    #[serde(rename_all = "PascalCase")]
-    struct PhysicalDiskRow {
-        #[serde(default)]
-        device_id: Option<String>,
-        #[serde(default)]
-        bus_type: Option<u16>,
-        #[serde(default)]
-        media_type: Option<u16>,
-        #[serde(default)]
-        serial_number: Option<String>,
-        #[serde(default)]
-        size: Option<u64>,
-        #[serde(default)]
-        friendly_name: Option<String>,
-        #[serde(default)]
-        manufacturer: Option<String>,
-    }
-
-    #[derive(Clone, Debug, Default)]
-    struct PhysicalDiskInfo {
-        bus_type: Option<u16>,
-        media_type: Option<u16>,
-        serial: Option<String>,
-        size: Option<u64>,
-        friendly_name: Option<String>,
-        manufacturer: Option<String>,
-    }
-
-    // BusType 7 = USB, queried from the Storage namespace (more reliable
-    // than Win32_DiskDrive.InterfaceType for drives behind a USB enclosure).
-    let mut physical_disks: HashMap<i32, PhysicalDiskInfo> = HashMap::new();
-    match WMIConnection::with_namespace_path("ROOT\\Microsoft\\Windows\\Storage", com_con) {
-        Ok(storage_con) => {
-            let rows: Result<Vec<PhysicalDiskRow>, _> = storage_con.raw_query(
-                "SELECT DeviceId, BusType, MediaType, SerialNumber, Size, FriendlyName, \
-                 Manufacturer FROM MSFT_PhysicalDisk",
-            );
-            match rows {
-                Ok(rows) => {
-                    for row in rows {
-                        let PhysicalDiskRow {
-                            device_id,
-                            bus_type,
-                            media_type,
-                            serial_number,
-                            size,
-                            friendly_name,
-                            manufacturer,
-                        } = row;
-                        let Some(index) =
-                            device_id.and_then(|value| value.trim().parse::<i32>().ok())
-                        else {
-                            continue;
-                        };
-                        physical_disks.insert(
-                            index,
-                            PhysicalDiskInfo {
-                                bus_type,
-                                media_type,
-                                serial: clean_opt(serial_number),
-                                size,
-                                friendly_name: clean_opt(friendly_name),
-                                manufacturer: clean_opt(manufacturer),
-                            },
-                        );
-                    }
-                }
-                Err(err) => {
-                    warnings.push(format!(
-                        "Storage query failed; using interface-type fallback: {}",
-                        err
-                    ));
-                }
-            }
-        }
-        Err(err) => {
-            warnings.push(format!(
-                "Storage namespace unavailable; using interface-type fallback: {}",
-                err
-            ));
-        }
-    }
+    let mut drives = Vec::new();
+    let physical_disks = query_physical_disks(com_con, warnings);
     let usb_physical_disk_indices: HashSet<i32> = physical_disks
         .iter()
         .filter(|(_, info)| info.bus_type == Some(7))
@@ -177,28 +290,10 @@ pub(crate) fn scan_usb_storage(
     // Container ID -> index of the drive or phone that owns that PnP container.
     let mut container_index: HashMap<String, usize> = HashMap::new();
 
-    let disks: Vec<DiskDriveRow> = match wmi_con.raw_query(
-        "SELECT Model, Size, MediaType, Index, InterfaceType, PNPDeviceID, Manufacturer \
-         FROM Win32_DiskDrive",
-    ) {
-        Ok(rows) => rows,
-        Err(err) => {
-            warnings.push(format!("Disk drive query failed: {}", err));
-            Vec::new()
-        }
-    };
-
-    let has_usb_disk = disks.iter().any(|disk| {
-        disk.index
-            .map(|i| usb_physical_disk_indices.contains(&i))
-            .unwrap_or(false)
-            || disk.interface_type.as_deref() == Some("USB")
-            || disk
-                .pnp_device_id
-                .as_deref()
-                .map(|id| id.to_uppercase().starts_with("USBSTOR"))
-                .unwrap_or(false)
-    });
+    let disks = query_disk_drives(wmi_con, warnings);
+    let has_usb_disk = disks
+        .iter()
+        .any(|disk| disk_is_usb(disk, &usb_physical_disk_indices));
     let (disk_index_to_letters, logical_volumes) = if has_usb_disk {
         (
             map_disk_letters(wmi_con, warnings),
@@ -209,115 +304,41 @@ pub(crate) fn scan_usb_storage(
     };
 
     for disk in disks {
-        let DiskDriveRow {
-            model,
-            size,
-            media_type,
-            index,
-            interface_type,
-            pnp_device_id,
-            manufacturer,
-        } = disk;
-
-        let is_usb = index
-            .map(|i| usb_physical_disk_indices.contains(&i))
-            .unwrap_or(false)
-            || interface_type.as_deref() == Some("USB")
-            || pnp_device_id
-                .as_deref()
-                .map(|id| id.to_uppercase().starts_with("USBSTOR"))
-                .unwrap_or(false);
-        if !is_usb {
+        if !disk_is_usb(&disk, &usb_physical_disk_indices) {
             continue;
         }
-
-        let physical = index.and_then(|idx| physical_disks.get(&idx));
-        let pnp_device_id = clean_opt(pnp_device_id);
-        let container_id = pnp_device_id.as_deref().and_then(device_container_id);
-        let label = clean_opt(model)
-            .or_else(|| physical.and_then(|info| info.friendly_name.clone()))
-            .unwrap_or_else(|| "USB Drive".to_string());
-        let disk_media = clean_opt(media_type);
-        let media = combine_media(
-            disk_media.as_deref(),
-            physical.and_then(|info| physical_media_label(info.media_type)),
-        );
-        let kind = classify_drive(disk_media.as_deref());
-        let (icon, color) = drive_style(kind);
-        let serial = physical
-            .and_then(|info| info.serial.clone())
-            .or_else(|| pnp_device_id.as_deref().and_then(extract_serial));
-        let serial_key = serial.as_deref().map(|value| value.to_uppercase());
-        let manufacturer = physical
-            .and_then(|info| info.manufacturer.clone())
-            .or_else(|| clean_opt(manufacturer));
-        let letters = index
+        let physical = disk.index.and_then(|idx| physical_disks.get(&idx));
+        let letters = disk
+            .index
             .and_then(|idx| disk_index_to_letters.get(&idx))
             .cloned()
             .unwrap_or_default();
-        let volumes: Vec<VolumeInfo> = letters
-            .iter()
-            .map(|letter| {
-                logical_volumes
-                    .get(&letter.to_uppercase())
-                    .cloned()
-                    .unwrap_or_else(|| VolumeInfo {
-                        letter: letter.clone(),
-                        label: None,
-                        file_system: None,
-                        capacity: None,
-                        free_space: None,
-                    })
-            })
-            .collect();
-        let port = volumes
-            .iter()
-            .map(|volume| volume.letter.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let capacity = size
-            .or_else(|| physical.and_then(|info| info.size))
-            .map(format_size)
-            .or_else(|| volumes.iter().find_map(|volume| volume.capacity.clone()));
+        let entry = build_drive_entry(disk, physical, letters, &logical_volumes, theme);
+        let idx = drives.len();
+        let entry_device = entry.device.clone();
+        drives.push(entry.device);
 
-        let idx = out.len();
-        out.push(DeviceInfo {
-            kind: DeviceKind::Drive,
-            port,
-            name: label.clone(),
-            icon: icon.to_string(),
-            color: color.to_string(),
-            vid: None,
-            pid: None,
-            manufacturer,
-            description: media,
-            serial: serial.clone(),
-            capacity,
-            volumes: volumes.clone(),
-            storages: Vec::new(),
-        });
-
-        if let Some(serial) = serial_key {
+        if let Some(serial) = entry.serial_key {
             drive_serial_index.insert(serial, idx);
         }
-        for volume in &volumes {
+        for volume in &entry_device.volumes {
             let letter = volume.letter.trim_end_matches('\\').to_uppercase();
             if !letter.is_empty() {
                 drive_letter_index.insert(letter, idx);
             }
         }
-        drive_name_index.insert(label.trim().to_lowercase(), idx);
-        if let Some(raw_id) = pnp_device_id.clone() {
+        drive_name_index.insert(entry_device.name.trim().to_lowercase(), idx);
+        if let Some(raw_id) = entry.raw_pnp_id {
             drive_pnpids.push((raw_id, idx));
         }
-        if let Some(container_id) = container_id {
+        if let Some(container_id) = entry.container_id {
             container_index.entry(container_id).or_insert(idx);
         }
     }
 
     if debug_enabled() {
         eprintln!("[debug] --- drives indexed ---");
-        for (i, device) in out.iter().enumerate() {
+        for (i, device) in drives.iter().enumerate() {
             eprintln!(
                 "[debug] disk[{}] name={:?} port={:?}",
                 i, device.name, device.port
@@ -331,7 +352,7 @@ pub(crate) fn scan_usb_storage(
     }
 
     StorageScan {
-        drives: out,
+        drives,
         drive_serial_index,
         drive_letter_index,
         drive_name_index,

@@ -1,0 +1,59 @@
+cache_ttl_seconds = 10
+
+[display]
+compact_mode = "full"
+max_items = 0
+max_label_length = 0
+separator = " • "
+no_color = false
+empty_label = "No device"
+hide_when_empty = false
+show_cache_age = false
+label_template = "{icon} {label}"
+
+[theme.board]
+icon = "\uf2db"
+color = "#94e2d5"
+
+[theme.drive.removable]
+icon = "\U000F129F"
+color = "#94e2d5"
+
+[theme.drive.external]
+icon = "\U000F02CA"
+color = "#fab387"
+
+[theme.phone.android]
+icon = "\ue70e"
+color = "#a6e3a1"
+
+[theme.phone.iphone]
+icon = "\uf179"
+color = "#f38ba8"
+
+[theme.text]
+color = "#cdd6f4"
+
+[theme.overflow]
+color = "#cdd6f4"
+
+[theme.separator]
+color = "#6c7086"
+
+[ignore]
+ports = []
+vids = []
+pids = []
+serials = []
+names = []
+drive_letters = []
+container_ids = []
+pnp_classes = []
+kinds = []
+
+[[boards]]
+vid = "1A86"
+pid = "55D3"
+name = "ESP32-S3"
+icon = "\uec19"
+color = "#f9e2af"

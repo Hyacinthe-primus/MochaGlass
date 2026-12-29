@@ -8,7 +8,43 @@
     "no_color": false,
     "empty_label": "No device",
     "hide_when_empty": false,
-    "show_cache_age": false
+    "show_cache_age": false,
+    "label_template": "{icon} {label}"
+  },
+  "theme": {
+    "board": {
+      "icon": "\uf2db",
+      "color": "#94e2d5"
+    },
+    "drive": {
+      "removable": {
+        "icon": "\udb84\ude9f",
+        "color": "#94e2d5"
+      },
+      "external": {
+        "icon": "\udb80\udeca",
+        "color": "#fab387"
+      }
+    },
+    "phone": {
+      "android": {
+        "icon": "\ue70e",
+        "color": "#a6e3a1"
+      },
+      "iphone": {
+        "icon": "\uf179",
+        "color": "#f38ba8"
+      }
+    },
+    "text": {
+      "color": "#cdd6f4"
+    },
+    "overflow": {
+      "color": "#cdd6f4"
+    },
+    "separator": {
+      "color": "#6c7086"
+    }
   },
   "ignore": {
     "ports": [],
@@ -16,7 +52,10 @@
     "pids": [],
     "serials": [],
     "names": [],
-    "drive_letters": []
+    "drive_letters": [],
+    "container_ids": [],
+    "pnp_classes": [],
+    "kinds": []
   },
   "boards": [
     {

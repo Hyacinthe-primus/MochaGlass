@@ -1,0 +1,6 @@
+{
+  "ignore": {
+    "ports": ["COM6"],
+    "names": ["redmi*"]
+  }
+}
