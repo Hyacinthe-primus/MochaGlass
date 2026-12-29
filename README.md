@@ -319,7 +319,7 @@ komorebic start --whkd
 
 ## Building device_status from source
 
-Only needed if you want to modify `src/main.rs` yourself instead of using the release build.
+Only needed if you want to modify the source under `src/` yourself instead of using the release build.
 
 ```bash
 cd device_status

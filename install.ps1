@@ -682,12 +682,13 @@ function Resolve-DeviceStatusBinary {
     }
 
     $built = Join-Path $script:RepoRoot 'device_status\target\release\device_status.exe'
-    $buildInputs = @(
-        (Join-Path $script:RepoRoot 'device_status\src\main.rs'),
+    $sourceFiles = Get-ChildItem -LiteralPath (Join-Path $script:RepoRoot 'device_status\src') -Recurse -File -Filter '*.rs' -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty FullName
+    $buildInputs = @($sourceFiles) + @(
         (Join-Path $script:RepoRoot 'device_status\Cargo.toml'),
         (Join-Path $script:RepoRoot 'device_status\Cargo.lock'),
         (Join-Path $script:RepoRoot 'device_status\build.rs')
-    ) | Where-Object { Test-Path -LiteralPath $_ }
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
 
     if ((Test-Path -LiteralPath $built) -and $buildInputs.Count -gt 0) {
         $newestInput = ($buildInputs | ForEach-Object { (Get-Item -LiteralPath $_).LastWriteTime } |
