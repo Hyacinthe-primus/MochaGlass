@@ -187,7 +187,8 @@ pub(crate) fn watch_loop(ttl_seconds: u64) -> i32 {
     if debug_enabled() {
         eprintln!("[debug] watch mode started (ttl={}s)", ttl_seconds);
     }
-    loop {
+    let interval = Duration::from_secs(WATCH_INTERVAL_SECONDS);
+    let mut tick = |_device_event: bool| {
         let signature = usb_device_signature();
         let cache_path = cache_path();
         let now = current_unix_seconds();
@@ -201,7 +202,24 @@ pub(crate) fn watch_loop(ttl_seconds: u64) -> i32 {
         if needs_refresh {
             refresh_cache_now();
         }
-        std::thread::sleep(Duration::from_secs(WATCH_INTERVAL_SECONDS));
+    };
+
+    #[cfg(windows)]
+    match crate::platform::run_device_event_loop(interval, &mut tick) {
+        Ok(()) => return 0,
+        Err(err) => {
+            if debug_enabled() {
+                eprintln!(
+                    "[debug] device event loop unavailable ({}); falling back to polling",
+                    err
+                );
+            }
+        }
+    }
+
+    loop {
+        tick(false);
+        std::thread::sleep(interval);
     }
 }
 

@@ -1,13 +1,11 @@
-use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
-
-use wmi::WMIConnection;
 
 use crate::debug::debug_enabled;
 use crate::model::{clean_opt, DeviceInfo, DeviceKind};
 use crate::platform::{
-    device_container_id, wpd_phone_storages_with_timeout, WPD_QUERY_TIMEOUT_MILLIS,
+    enumerate_phone_pnp_devices, wpd_phone_storages_with_timeout, PnpPhoneDevice,
+    WPD_QUERY_TIMEOUT_MILLIS,
 };
 
 use super::storage::StorageScan;
@@ -18,21 +16,6 @@ fn phone_style(kind: &str) -> (&'static str, &'static str) {
         "iphone" => ("\u{f179}", "#f38ba8"),
         _ => ("\u{e70e}", "#a6e3a1"),
     }
-}
-
-#[derive(Deserialize, Debug)]
-#[serde(rename_all = "PascalCase")]
-struct PnpEntityRow {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    device_id: Option<String>,
-    #[serde(default)]
-    pnp_device_id: Option<String>,
-    #[serde(default)]
-    pnp_class: Option<String>,
-    #[serde(default)]
-    manufacturer: Option<String>,
 }
 
 fn classify_phone(friendly_name: &str, pnp_class: Option<&str>) -> &'static str {
@@ -122,12 +105,7 @@ fn enrich_phone_from_node(
     }
 }
 
-pub(crate) fn scan_phones(
-    wmi_con: &WMIConnection,
-    scan: &mut StorageScan,
-    warnings: &mut Vec<String>,
-    wpd_ms: &mut f64,
-) {
+pub(crate) fn scan_phones(scan: &mut StorageScan, warnings: &mut Vec<String>, wpd_ms: &mut f64) {
     let StorageScan {
         drives: out,
         drive_serial_index,
@@ -137,14 +115,11 @@ pub(crate) fn scan_phones(
         container_index,
     } = scan;
 
-    // Phones: PnPEntity filtered by class (WPD / AppleUSB)
-    let phones: Vec<PnpEntityRow> = match wmi_con.raw_query(
-        "SELECT Name, DeviceID, PNPDeviceID, PNPClass, Manufacturer FROM Win32_PnPEntity \
-         WHERE PNPClass='WPD' OR PNPClass='AppleUSB'",
-    ) {
-        Ok(rows) => rows,
+    // Phones: present USB PnP nodes with class WPD / AppleUSB, natively enumerated.
+    let phones = match enumerate_phone_pnp_devices() {
+        Ok(phones) => phones,
         Err(err) => {
-            warnings.push(format!("Phone query failed: {}", err));
+            warnings.push(format!("Phone enumeration failed: {}", err));
             Vec::new()
         }
     };
@@ -153,23 +128,18 @@ pub(crate) fn scan_phones(
     let mut seen_phones: HashSet<(String, String, String)> = HashSet::new();
 
     for entry in phones {
-        let PnpEntityRow {
+        let PnpPhoneDevice {
+            instance_id,
+            class,
             name,
-            device_id,
-            pnp_device_id,
-            pnp_class,
             manufacturer,
+            container_id,
         } = entry;
         let friendly_name = clean_opt(name).unwrap_or_else(|| "Unknown device".to_string());
-        let pnp_device_id = clean_opt(pnp_device_id);
-        let device_id = clean_opt(device_id)
-            .or_else(|| pnp_device_id.clone())
-            .unwrap_or_default();
+        let device_id = clean_opt(Some(instance_id)).unwrap_or_default();
         let device_id_upper = device_id.to_uppercase();
-        let container_id =
-            device_container_id(pnp_device_id.as_deref().unwrap_or(device_id.as_str()));
         let manufacturer = clean_opt(manufacturer);
-        let pnp_class = clean_opt(pnp_class);
+        let pnp_class = clean_opt(Some(class));
 
         if debug_enabled() {
             eprintln!(

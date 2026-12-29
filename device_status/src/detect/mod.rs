@@ -127,7 +127,7 @@ pub(crate) fn detect_usb_extras_timed() -> (Vec<DeviceInfo>, Vec<String>, ScanTi
 
     let phones_start = Instant::now();
     let mut wpd_ms = 0.0;
-    scan_phones(&wmi_con, &mut scan, &mut warnings, &mut wpd_ms);
+    scan_phones(&mut scan, &mut warnings, &mut wpd_ms);
     timings.phones_ms = phones_start.elapsed().as_secs_f64() * 1000.0;
     timings.wpd_ms = wpd_ms;
 
