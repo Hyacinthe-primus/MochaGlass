@@ -334,6 +334,46 @@ device_status\target\release\device_status.exe
 
 Copy that single `.exe` to wherever `run_cmd` in `config.yaml` points, then upload it directly as a release asset if you intend to publish it.
 
+### Configuring device_status
+
+`device_status.exe` has a built-in table of common USB-UART bridges and boards (CH340/CH341/CH343, CP210x, FTDI, ESP32-S3 USB, RP2040, Arduino Uno/Mega 2560/Leonardo/Micro). Because a bridge chip is shared by many boards, `1A86:55D3` is reported as `CH343 USB-UART` by default. Drive entries list all mounted volumes with label, filesystem and free space, and WPD, AppleUSB and USB-storage nodes are grouped by Windows Container ID so a phone with storage appears once. MTP phones also report their internal storage names, capacity and free space through the Windows Portable Devices (WPD) API, even when they have no drive letter.
+
+To rename a device or change its icon/color without rebuilding, create `%USERPROFILE%\.config\device_status\config.json` (or set `DEVICE_STATUS_CONFIG` to another path). Start from `device_status/config.example.json`:
+
+```json
+{
+  "cache_ttl_seconds": 10,
+  "boards": [
+    {
+      "vid": "1A86",
+      "pid": "55D3",
+      "name": "ESP32-S3",
+      "icon": "\uec19",
+      "color": "#f9e2af"
+    }
+  ]
+}
+```
+
+Each entry matches by any combination of `port`, `vid`, `pid`, and `serial`; at least one selector is required and all provided selectors must match. Entries are tried in order and the first match wins. `name`, `icon`, and `color` are optional; colors must be `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA`. Invalid entries are ignored and reported in the widget tooltip. `cache_ttl_seconds` controls how long USB drive/phone results are cached (default `10`, range `0`–`3600`; `0` refreshes on every run).
+
+The JSON output includes `warnings` and `cache_age_seconds`. Scan warnings (for example if WMI or COM initialization fails) are appended to the tooltip. Run the tests with `cargo test --locked`.
+
+### Command line options
+
+```powershell
+device_status.exe --help
+device_status.exe --version
+device_status.exe --format yasb     # default JSON for the YASB bar widget
+device_status.exe --format json     # full JSON including the devices array
+device_status.exe --format plain    # one human-readable line per device
+device_status.exe --doctor          # fresh scan with timings, cache/config state and warnings
+device_status.exe --debug           # debug diagnostics on stderr
+device_status.exe --config C:\path\to\config.json
+```
+
+`--format json` includes the structured `devices` array (kind, port, name, icon, color, IDs, manufacturer, serial, capacity, drive `volumes` and phone `storages`). The default `yasb` format keeps the `compact`, `count`, `tooltip`, `warnings`, and `cache_age_seconds` contract used by the bar. `--doctor` bypasses the cache, performs a fresh serial and USB scan, and prints per-stage timings without writing the cache.
+
 ---
 
 ## Troubleshooting

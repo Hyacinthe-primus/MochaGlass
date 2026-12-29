@@ -48,6 +48,9 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-targets --release -- -D warnings
 
+      - name: Run tests
+        run: cargo test --locked
+
       - name: Build release binary
         run: cargo build --release --locked
 
@@ -55,8 +58,22 @@ jobs:
         shell: pwsh
         run: |
           $json = & .\target\release\device_status.exe | ConvertFrom-Json
-          if ($null -eq $json.count) {
-            throw "device_status did not emit the expected JSON object"
+          foreach ($property in 'compact', 'count', 'tooltip', 'warnings', 'cache_age_seconds') {
+            if ($json.PSObject.Properties.Name -notcontains $property) {
+              throw "device_status JSON is missing '$property'"
+            }
+          }
+          $full = & .\target\release\device_status.exe --format json | ConvertFrom-Json
+          if ($full.PSObject.Properties.Name -notcontains 'devices') {
+            throw "device_status --format json is missing 'devices'"
+          }
+          $plain = & .\target\release\device_status.exe --format plain
+          if (-not $plain) {
+            throw "device_status --format plain produced no output"
+          }
+          $version = & .\target\release\device_status.exe --version
+          if ($version -notmatch '^device_status \d') {
+            throw "unexpected --version output: $version"
           }
           "device_status reports $($json.count) connected device(s)"
 
