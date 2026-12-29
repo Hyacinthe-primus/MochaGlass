@@ -75,6 +75,16 @@ jobs:
           if ($version -notmatch '^device_status \d') {
             throw "unexpected --version output: $version"
           }
+          $waybar = & .\target\release\device_status.exe --format waybar | ConvertFrom-Json
+          foreach ($property in 'text', 'tooltip', 'class') {
+            if ($waybar.PSObject.Properties.Name -notcontains $property) {
+              throw "device_status --format waybar is missing '$property'"
+            }
+          }
+          $help = & .\target\release\device_status.exe --help
+          if ($help -notmatch '--compact-mode') {
+            throw "device_status --help is missing display options"
+          }
           "device_status reports $($json.count) connected device(s)"
 
       - name: Show binary metadata

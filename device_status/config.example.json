@@ -1,5 +1,15 @@
 {
   "cache_ttl_seconds": 10,
+  "display": {
+    "compact_mode": "full",
+    "max_items": 0,
+    "max_label_length": 0,
+    "separator": " \u2022 ",
+    "no_color": false,
+    "empty_label": "No device",
+    "hide_when_empty": false,
+    "show_cache_age": false
+  },
   "boards": [
     {
       "vid": "1A86",

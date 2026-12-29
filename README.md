@@ -343,6 +343,16 @@ To rename a device or change its icon/color without rebuilding, create `%USERPRO
 ```json
 {
   "cache_ttl_seconds": 10,
+  "display": {
+    "compact_mode": "full",
+    "max_items": 0,
+    "max_label_length": 0,
+    "separator": " • ",
+    "no_color": false,
+    "empty_label": "No device",
+    "hide_when_empty": false,
+    "show_cache_age": false
+  },
   "boards": [
     {
       "vid": "1A86",
@@ -357,6 +367,8 @@ To rename a device or change its icon/color without rebuilding, create `%USERPRO
 
 Each entry matches by any combination of `port`, `vid`, `pid`, and `serial`; at least one selector is required and all provided selectors must match. Entries are tried in order and the first match wins. `name`, `icon`, and `color` are optional; colors must be `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA`. Invalid entries are ignored and reported in the widget tooltip. `cache_ttl_seconds` controls how long USB drive/phone results are cached (default `10`, range `0`–`3600`; `0` refreshes on every run).
 
+The `display` block controls bar presentation: `compact_mode` (`full`, `icons`, or `count`), `max_items` (`0` = unlimited; extra devices collapse into `+K`), `max_label_length` (`0` = unlimited; truncates labels with `…`), `separator`, `no_color` (render the bar label without inline color spans), `empty_label`, `hide_when_empty` (emit an empty compact label so YASB can hide the widget), and `show_cache_age` (append cache age to the tooltip). Command-line options override these values.
+
 The JSON output includes `warnings` and `cache_age_seconds`. Scan warnings (for example if WMI or COM initialization fails) are appended to the tooltip. Run the tests with `cargo test --locked`.
 
 ### Command line options
@@ -364,15 +376,20 @@ The JSON output includes `warnings` and `cache_age_seconds`. Scan warnings (for 
 ```powershell
 device_status.exe --help
 device_status.exe --version
-device_status.exe --format yasb     # default JSON for the YASB bar widget
-device_status.exe --format json     # full JSON including the devices array
-device_status.exe --format plain    # one human-readable line per device
-device_status.exe --doctor          # fresh scan with timings, cache/config state and warnings
-device_status.exe --debug           # debug diagnostics on stderr
+device_status.exe --format yasb      # default JSON for the YASB bar widget
+device_status.exe --format json      # full JSON including the devices array
+device_status.exe --format plain     # one human-readable line per device
+device_status.exe --format waybar    # {"text","tooltip","class"} JSON for Waybar
+device_status.exe --compact-mode icons
+device_status.exe --max-items 3 --max-label-length 24 --separator " | "
+device_status.exe --no-color --empty-label "None" --hide-when-empty
+device_status.exe --show-cache-age
+device_status.exe --doctor           # fresh scan with timings, cache/config state and warnings
+device_status.exe --debug            # debug diagnostics on stderr
 device_status.exe --config C:\path\to\config.json
 ```
 
-`--format json` includes the structured `devices` array (kind, port, name, icon, color, IDs, manufacturer, serial, capacity, drive `volumes` and phone `storages`). The default `yasb` format keeps the `compact`, `count`, `tooltip`, `warnings`, and `cache_age_seconds` contract used by the bar. `--doctor` bypasses the cache, performs a fresh serial and USB scan, and prints per-stage timings without writing the cache.
+`--format json` includes the structured `devices` array (kind, port, name, icon, color, IDs, manufacturer, serial, capacity, drive `volumes` and phone `storages`). The default `yasb` format keeps the `compact`, `count`, `tooltip`, `warnings`, and `cache_age_seconds` contract used by the bar. `--format waybar` emits `text` (uncolored compact label), Pango-escaped `tooltip`, and `class` (`has-devices` or `empty`). `--doctor` bypasses the cache, performs a fresh serial and USB scan, and prints per-stage timings without writing the cache.
 
 ---
 

@@ -9,7 +9,7 @@ mod platform;
 #[cfg(test)]
 mod test_support;
 
-use cli::{parse_args, print_help, run_doctor, CliOutcome};
+use cli::{apply_display_overrides, parse_args, print_help, run_doctor, CliOutcome};
 use config::load_config;
 use detect::resolve_serial_ports;
 use format::{format_output, sort_devices};
@@ -41,6 +41,8 @@ fn main() {
     }
 
     let config = load_config(options.config.as_deref());
+    let mut display = config.display;
+    apply_display_overrides(&mut display, &options);
     let (mut devices, serial_warnings) = resolve_serial_ports(&config.overrides);
     let mut warnings = config.warnings;
     warnings.extend(serial_warnings);
@@ -53,6 +55,12 @@ fn main() {
 
     println!(
         "{}",
-        format_output(&devices, &warnings, cache_age_seconds, options.format)
+        format_output(
+            &devices,
+            &warnings,
+            cache_age_seconds,
+            options.format,
+            &display
+        )
     );
 }

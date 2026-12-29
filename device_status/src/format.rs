@@ -1,12 +1,19 @@
 use std::cmp::Ordering;
 
-use crate::model::{DeviceInfo, DeviceKind, Output, PhoneStorage, VolumeInfo};
+use serde::Serialize;
+
+use crate::model::{
+    CompactMode, DeviceInfo, DeviceKind, DisplayOptions, Output, PhoneStorage, VolumeInfo,
+};
+
+const DEFAULT_TEXT_COLOR: &str = "#cdd6f4";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputFormat {
     Yasb,
     Json,
     Plain,
+    Waybar,
 }
 
 fn escape_html(value: &str) -> String {
@@ -76,22 +83,99 @@ pub(crate) fn device_label(device: &DeviceInfo) -> String {
     }
 }
 
-fn format_compact(devices: &[DeviceInfo]) -> String {
-    if devices.is_empty() {
-        return "No device".to_string();
+fn truncate_label(label: &str, max: Option<usize>) -> String {
+    let Some(max) = max else {
+        return label.to_string();
+    };
+    if max == 0 {
+        return String::new();
     }
-    devices
-        .iter()
-        .map(|device| {
-            format!(
-                "<span style='color:{}'>{} {}</span>",
+    let char_count = label.chars().count();
+    if char_count <= max {
+        return label.to_string();
+    }
+    if max == 1 {
+        return "\u{2026}".to_string();
+    }
+    let mut out: String = label.chars().take(max - 1).collect();
+    out.push('\u{2026}');
+    out
+}
+
+fn compact_count_text(count: usize) -> String {
+    if count == 1 {
+        "1 device".to_string()
+    } else {
+        format!("{} devices", count)
+    }
+}
+
+fn format_compact_inner(
+    devices: &[DeviceInfo],
+    options: &DisplayOptions,
+    allow_color: bool,
+) -> String {
+    let colored = allow_color && !options.no_color;
+    if devices.is_empty() {
+        if options.hide_when_empty {
+            return String::new();
+        }
+        return escape_html(&options.empty_label);
+    }
+
+    if options.compact_mode == CompactMode::Count {
+        let text = escape_html(&compact_count_text(devices.len()));
+        return if colored {
+            format!("<span style='color:{}'>{}</span>", DEFAULT_TEXT_COLOR, text)
+        } else {
+            text
+        };
+    }
+
+    let limit = options
+        .max_items
+        .unwrap_or(devices.len())
+        .min(devices.len());
+    let mut chips = Vec::new();
+    for device in devices.iter().take(limit) {
+        let text = match options.compact_mode {
+            CompactMode::Full => {
+                let label = truncate_label(&device_label(device), options.max_label_length);
+                format!("{} {}", escape_html(&device.icon), escape_html(&label))
+            }
+            CompactMode::Icons => escape_html(&device.icon),
+            CompactMode::Count => unreachable!(),
+        };
+        if colored {
+            chips.push(format!(
+                "<span style='color:{}'>{}</span>",
                 escape_html(&device.color),
-                escape_html(&device.icon),
-                escape_html(&device_label(device))
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" \u{2022} ")
+                text
+            ));
+        } else {
+            chips.push(text);
+        }
+    }
+
+    let hidden = devices.len().saturating_sub(limit);
+    if hidden > 0 {
+        let overflow = format!("+{}", hidden);
+        if colored {
+            chips.push(format!(
+                "<span style='color:{}'>{}</span>",
+                DEFAULT_TEXT_COLOR, overflow
+            ));
+        } else {
+            chips.push(overflow);
+        }
+    }
+
+    let separator = escape_html(&options.separator);
+    chips.join(&separator)
+}
+
+pub(crate) fn format_compact(devices: &[DeviceInfo], options: &DisplayOptions) -> String {
+    format_compact_inner(devices, options, true)
 }
 
 fn push_field(lines: &mut Vec<String>, key: &str, value: Option<&str>) {
@@ -160,7 +244,12 @@ pub(crate) fn kind_label(kind: DeviceKind) -> &'static str {
     }
 }
 
-fn format_tooltip(devices: &[DeviceInfo], warnings: &[String]) -> String {
+fn format_tooltip(
+    devices: &[DeviceInfo],
+    warnings: &[String],
+    cache_age_seconds: u64,
+    show_cache_age: bool,
+) -> String {
     let mut blocks = Vec::new();
     for device in devices {
         let mut lines = vec![device_label(device)];
@@ -213,13 +302,19 @@ fn format_tooltip(devices: &[DeviceInfo], warnings: &[String]) -> String {
         }
         tooltip = tooltip.trim_end().to_string();
     }
+    if show_cache_age && cache_age_seconds > 0 {
+        if !tooltip.is_empty() {
+            tooltip.push_str("\n\n");
+        }
+        tooltip.push_str(&format!("Cache: {}s ago", cache_age_seconds));
+    }
     tooltip
 }
 
-fn format_plain(devices: &[DeviceInfo], warnings: &[String]) -> String {
+fn format_plain(devices: &[DeviceInfo], warnings: &[String], options: &DisplayOptions) -> String {
     let mut lines = Vec::new();
-    if devices.is_empty() {
-        lines.push("No device".to_string());
+    if devices.is_empty() && !options.hide_when_empty {
+        lines.push(options.empty_label.clone());
     }
     for device in devices {
         let detail = match device.kind {
@@ -252,11 +347,12 @@ fn build_output_json(
     warnings: &[String],
     cache_age_seconds: u64,
     include_devices: bool,
+    options: &DisplayOptions,
 ) -> String {
     let output = Output {
-        compact: format_compact(devices),
+        compact: format_compact(devices, options),
         count: devices.len(),
-        tooltip: format_tooltip(devices, warnings),
+        tooltip: format_tooltip(devices, warnings, cache_age_seconds, options.show_cache_age),
         warnings: warnings.to_vec(),
         cache_age_seconds,
         devices: if include_devices {
@@ -274,16 +370,55 @@ fn build_output_json(
     }
 }
 
+#[derive(Serialize)]
+struct WaybarOutput {
+    text: String,
+    tooltip: String,
+    class: &'static str,
+}
+
+fn build_waybar_output(
+    devices: &[DeviceInfo],
+    warnings: &[String],
+    cache_age_seconds: u64,
+    options: &DisplayOptions,
+) -> String {
+    let output = WaybarOutput {
+        text: format_compact_inner(devices, options, false),
+        tooltip: escape_html(&format_tooltip(
+            devices,
+            warnings,
+            cache_age_seconds,
+            options.show_cache_age,
+        )),
+        class: if devices.is_empty() {
+            "empty"
+        } else {
+            "has-devices"
+        },
+    };
+    serde_json::to_string(&output).unwrap_or_else(|_| {
+        "{\"text\":\"No device\",\"tooltip\":\"No device detected\",\"class\":\"empty\"}"
+            .to_string()
+    })
+}
+
 pub(crate) fn format_output(
     devices: &[DeviceInfo],
     warnings: &[String],
     cache_age_seconds: u64,
     format: OutputFormat,
+    options: &DisplayOptions,
 ) -> String {
     match format {
-        OutputFormat::Yasb => build_output_json(devices, warnings, cache_age_seconds, false),
-        OutputFormat::Json => build_output_json(devices, warnings, cache_age_seconds, true),
-        OutputFormat::Plain => format_plain(devices, warnings),
+        OutputFormat::Yasb => {
+            build_output_json(devices, warnings, cache_age_seconds, false, options)
+        }
+        OutputFormat::Json => {
+            build_output_json(devices, warnings, cache_age_seconds, true, options)
+        }
+        OutputFormat::Plain => format_plain(devices, warnings, options),
+        OutputFormat::Waybar => build_waybar_output(devices, warnings, cache_age_seconds, options),
     }
 }
 
@@ -291,6 +426,33 @@ pub(crate) fn format_output(
 mod tests {
     use super::*;
     use crate::test_support::{board, drive, phone};
+
+    fn opts() -> DisplayOptions {
+        DisplayOptions::default()
+    }
+
+    fn tip(devices: &[DeviceInfo], warnings: &[String]) -> String {
+        format_tooltip(devices, warnings, 0, false)
+    }
+
+    fn plain(devices: &[DeviceInfo], warnings: &[String]) -> String {
+        format_plain(devices, warnings, &opts())
+    }
+
+    fn output_json(
+        devices: &[DeviceInfo],
+        warnings: &[String],
+        cache_age_seconds: u64,
+        include_devices: bool,
+    ) -> String {
+        build_output_json(
+            devices,
+            warnings,
+            cache_age_seconds,
+            include_devices,
+            &opts(),
+        )
+    }
 
     #[test]
     fn escape_html_escapes_markup_characters() {
@@ -339,13 +501,13 @@ mod tests {
 
     #[test]
     fn format_compact_escapes_names_and_handles_empty_state() {
-        assert_eq!(format_compact(&[]), "No device");
+        assert_eq!(format_compact(&[], &opts()), "No device");
         assert_eq!(
-            format_compact(&[board("COM6", "ESP<&>32")]),
+            format_compact(&[board("COM6", "ESP<&>32")], &opts()),
             "<span style='color:#94e2d5'>chip ESP&lt;&amp;&gt;32 (COM6)</span>"
         );
         assert_eq!(
-            format_compact(&[board("COM1", "One"), phone("Phone")]),
+            format_compact(&[board("COM1", "One"), phone("Phone")], &opts()),
             "<span style='color:#94e2d5'>chip One (COM1)</span> \u{2022} <span style='color:#a6e3a1'>phone Phone</span>"
         );
     }
@@ -358,7 +520,7 @@ mod tests {
         serial_device.manufacturer = Some("wch.cn".to_string());
         serial_device.description = Some("USB Single Serial".to_string());
         serial_device.serial = Some("SN123".to_string());
-        let board_tip = format_tooltip(&[serial_device], &[]);
+        let board_tip = tip(&[serial_device], &[]);
         assert!(board_tip.starts_with("CH343 USB-UART (COM6)\n"));
         assert!(board_tip.contains("  Manufacturer : wch.cn"));
         assert!(board_tip.contains("  VID:PID      : 1A86:55D3"));
@@ -377,7 +539,7 @@ mod tests {
             capacity: Some("29.8 GB".to_string()),
             free_space: Some("12.4 GB".to_string()),
         }];
-        let drive_tip = format_tooltip(&[usb_drive], &[]);
+        let drive_tip = tip(&[usb_drive], &[]);
         assert!(drive_tip.starts_with("SanDisk Ultra (E:)\n"));
         assert!(drive_tip.contains("  Capacity     : 29.8 GB"));
         assert!(drive_tip.contains("  Media        : Removable Media (SSD)"));
@@ -399,7 +561,7 @@ mod tests {
             capacity: Some("225.4 GB".to_string()),
             free_space: Some("56.3 GB".to_string()),
         }];
-        let phone_tip = format_tooltip(&[phone_device], &[]);
+        let phone_tip = tip(&[phone_device], &[]);
         assert!(phone_tip.starts_with("iPhone\n"));
         assert!(phone_tip.contains("  Manufacturer : Apple Inc."));
         assert!(phone_tip.contains("  VID:PID      : 05AC:12A8"));
@@ -410,14 +572,14 @@ mod tests {
         ));
         assert!(!phone_tip.contains("Capacity"));
 
-        assert_eq!(format_tooltip(&[phone("Pixel 8")], &[]), "Pixel 8");
-        assert_eq!(format_tooltip(&[], &[]), "No device detected");
+        assert_eq!(tip(&[phone("Pixel 8")], &[]), "Pixel 8");
+        assert_eq!(tip(&[], &[]), "No device detected");
         assert_eq!(
-            format_tooltip(&[], &["WMI connection failed".to_string()]),
+            tip(&[], &["WMI connection failed".to_string()]),
             "No device detected\n\nWarnings:\n  - WMI connection failed"
         );
         assert_eq!(
-            format_tooltip(&[phone("Pixel 8")], &["Phone query failed".to_string()]),
+            tip(&[phone("Pixel 8")], &["Phone query failed".to_string()]),
             "Pixel 8\n\nWarnings:\n  - Phone query failed"
         );
     }
@@ -497,7 +659,7 @@ mod tests {
 
     #[test]
     fn format_plain_lists_devices_and_warnings() {
-        assert_eq!(format_plain(&[], &[]), "No device");
+        assert_eq!(plain(&[], &[]), "No device");
         let mut serial_device = board("COM6", "CH343 USB-UART");
         serial_device.vid = Some("1A86".to_string());
         serial_device.pid = Some("55D3".to_string());
@@ -506,7 +668,7 @@ mod tests {
             device.capacity = Some("29.8 GB".to_string());
             device
         };
-        let output = format_plain(
+        let output = plain(
             &[serial_device, usb_drive, phone("Pixel 8")],
             &["Phone query failed".to_string()],
         );
@@ -518,7 +680,7 @@ mod tests {
 
     #[test]
     fn build_output_json_adds_devices_only_for_json_format() {
-        let yasb = build_output_json(&[phone("Pixel 8")], &[], 3, false);
+        let yasb = output_json(&[phone("Pixel 8")], &[], 3, false);
         let value: serde_json::Value = serde_json::from_str(&yasb).unwrap();
         assert!(value.get("devices").is_none());
         assert_eq!(value["count"], 1);
@@ -528,9 +690,125 @@ mod tests {
             "<span style='color:#a6e3a1'>phone Pixel 8</span>"
         );
 
-        let full = build_output_json(&[phone("Pixel 8")], &[], 3, true);
+        let full = output_json(&[phone("Pixel 8")], &[], 3, true);
         let value: serde_json::Value = serde_json::from_str(&full).unwrap();
         assert_eq!(value["devices"][0]["kind"], "phone");
         assert_eq!(value["devices"][0]["name"], "Pixel 8");
+    }
+
+    #[test]
+    fn format_compact_supports_modes_limits_truncation_and_separator() {
+        let devices = vec![board("COM1", "One"), phone("Phone"), drive("E:", "Drive")];
+        let mut options = opts();
+
+        options.compact_mode = CompactMode::Icons;
+        assert_eq!(
+            format_compact(&devices, &options),
+            "<span style='color:#94e2d5'>chip</span> \u{2022} <span style='color:#a6e3a1'>phone</span> \u{2022} <span style='color:#fab387'>drive</span>"
+        );
+
+        options.compact_mode = CompactMode::Full;
+        options.max_items = Some(2);
+        assert_eq!(
+            format_compact(&devices, &options),
+            "<span style='color:#94e2d5'>chip One (COM1)</span> \u{2022} <span style='color:#a6e3a1'>phone Phone</span> \u{2022} <span style='color:#cdd6f4'>+1</span>"
+        );
+        options.max_items = Some(1);
+        assert_eq!(
+            format_compact(&devices, &options),
+            "<span style='color:#94e2d5'>chip One (COM1)</span> \u{2022} <span style='color:#cdd6f4'>+2</span>"
+        );
+
+        options.compact_mode = CompactMode::Count;
+        options.max_items = None;
+        assert_eq!(
+            format_compact(&devices, &options),
+            "<span style='color:#cdd6f4'>3 devices</span>"
+        );
+        assert_eq!(
+            format_compact(&[phone("Solo")], &options),
+            "<span style='color:#cdd6f4'>1 device</span>"
+        );
+
+        options.compact_mode = CompactMode::Full;
+        options.max_label_length = Some(5);
+        assert_eq!(
+            format_compact(&[phone("ABCDEFGHIJ")], &options),
+            "<span style='color:#a6e3a1'>phone ABCD\u{2026}</span>"
+        );
+
+        options.max_label_length = None;
+        options.no_color = true;
+        assert_eq!(
+            format_compact(&[phone("Pixel 8")], &options),
+            "phone Pixel 8"
+        );
+
+        options.no_color = false;
+        options.separator = " | ".to_string();
+        assert_eq!(
+            format_compact(&[board("COM1", "One"), phone("Phone")], &options),
+            "<span style='color:#94e2d5'>chip One (COM1)</span> | <span style='color:#a6e3a1'>phone Phone</span>"
+        );
+
+        let mut empty_options = opts();
+        empty_options.empty_label = "Nothing".to_string();
+        assert_eq!(format_compact(&[], &empty_options), "Nothing");
+        empty_options.hide_when_empty = true;
+        assert_eq!(format_compact(&[], &empty_options), "");
+    }
+
+    #[test]
+    fn truncate_label_handles_edge_cases() {
+        assert_eq!(truncate_label("abcdef", None), "abcdef");
+        assert_eq!(truncate_label("abcdef", Some(6)), "abcdef");
+        assert_eq!(truncate_label("abcdef", Some(4)), "abc\u{2026}");
+        assert_eq!(truncate_label("abcdef", Some(1)), "\u{2026}");
+        assert_eq!(truncate_label("abcdef", Some(0)), "");
+        assert_eq!(
+            truncate_label("a\u{e9}\u{1f600}bc", Some(3)),
+            "a\u{e9}\u{2026}"
+        );
+    }
+
+    #[test]
+    fn format_tooltip_optionally_shows_cache_age() {
+        assert_eq!(
+            format_tooltip(&[phone("Pixel 8")], &[], 5, true),
+            "Pixel 8\n\nCache: 5s ago"
+        );
+        assert_eq!(
+            format_tooltip(&[phone("Pixel 8")], &[], 5, false),
+            "Pixel 8"
+        );
+        assert_eq!(format_tooltip(&[phone("Pixel 8")], &[], 0, true), "Pixel 8");
+        assert_eq!(
+            format_tooltip(&[], &["warn".to_string()], 7, true),
+            "No device detected\n\nWarnings:\n  - warn\n\nCache: 7s ago"
+        );
+    }
+
+    #[test]
+    fn format_output_supports_waybar_and_empty_options() {
+        let options = opts();
+        let waybar = format_output(&[phone("Pixel 8")], &[], 0, OutputFormat::Waybar, &options);
+        let value: serde_json::Value = serde_json::from_str(&waybar).unwrap();
+        assert_eq!(value["text"], "phone Pixel 8");
+        assert_eq!(value["class"], "has-devices");
+        assert!(value["tooltip"].as_str().unwrap().contains("Pixel 8"));
+
+        let empty = format_output(&[], &[], 0, OutputFormat::Waybar, &options);
+        let value: serde_json::Value = serde_json::from_str(&empty).unwrap();
+        assert_eq!(value["text"], "No device");
+        assert_eq!(value["class"], "empty");
+
+        let mut custom = opts();
+        custom.empty_label = "None".to_string();
+        assert_eq!(
+            format_output(&[], &[], 0, OutputFormat::Plain, &custom),
+            "None"
+        );
+        custom.hide_when_empty = true;
+        assert_eq!(format_output(&[], &[], 0, OutputFormat::Plain, &custom), "");
     }
 }

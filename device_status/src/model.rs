@@ -79,6 +79,40 @@ pub(crate) struct Output {
     pub(crate) devices: Option<Vec<DeviceInfo>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompactMode {
+    Full,
+    Icons,
+    Count,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DisplayOptions {
+    pub(crate) compact_mode: CompactMode,
+    pub(crate) max_items: Option<usize>,
+    pub(crate) max_label_length: Option<usize>,
+    pub(crate) separator: String,
+    pub(crate) no_color: bool,
+    pub(crate) empty_label: String,
+    pub(crate) hide_when_empty: bool,
+    pub(crate) show_cache_age: bool,
+}
+
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        Self {
+            compact_mode: CompactMode::Full,
+            max_items: None,
+            max_label_length: None,
+            separator: " \u{2022} ".to_string(),
+            no_color: false,
+            empty_label: "No device".to_string(),
+            hide_when_empty: false,
+            show_cache_age: false,
+        }
+    }
+}
+
 pub(crate) fn clean_opt(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())

@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::model::{clean_opt, DeviceInfo};
+use crate::model::{clean_opt, CompactMode, DeviceInfo, DisplayOptions};
 
 pub(crate) const DEFAULT_EXTRAS_INTERVAL_SECONDS: u64 = 10;
 pub(crate) const MAX_CACHE_TTL_SECONDS: u64 = 3600;
@@ -14,12 +14,28 @@ pub(crate) struct UserConfig {
     pub(crate) boards: Vec<BoardOverride>,
     #[serde(default)]
     pub(crate) cache_ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub(crate) display: DisplayConfig,
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DisplayConfig {
+    pub(crate) compact_mode: Option<String>,
+    pub(crate) max_items: Option<u64>,
+    pub(crate) max_label_length: Option<u64>,
+    pub(crate) separator: Option<String>,
+    pub(crate) no_color: Option<bool>,
+    pub(crate) empty_label: Option<String>,
+    pub(crate) hide_when_empty: Option<bool>,
+    pub(crate) show_cache_age: Option<bool>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct ParsedConfig {
     pub(crate) overrides: Vec<BoardOverride>,
     pub(crate) cache_ttl_seconds: u64,
+    pub(crate) display: DisplayOptions,
     pub(crate) warnings: Vec<String>,
     pub(crate) valid: bool,
 }
@@ -28,6 +44,7 @@ pub(crate) struct ParsedConfig {
 pub(crate) struct LoadedConfig {
     pub(crate) overrides: Vec<BoardOverride>,
     pub(crate) cache_ttl_seconds: u64,
+    pub(crate) display: DisplayOptions,
     pub(crate) warnings: Vec<String>,
     pub(crate) path: Option<PathBuf>,
     pub(crate) found: bool,
@@ -120,9 +137,59 @@ pub(crate) fn load_config(explicit: Option<&Path>) -> LoadedConfig {
     let parsed = parse_config(&raw, &path.display().to_string());
     loaded.overrides = parsed.overrides;
     loaded.cache_ttl_seconds = parsed.cache_ttl_seconds;
+    loaded.display = parsed.display;
     loaded.warnings = parsed.warnings;
     loaded.valid = parsed.valid;
     loaded
+}
+
+fn parse_display_config(
+    config: DisplayConfig,
+    source: &str,
+    warnings: &mut Vec<String>,
+) -> DisplayOptions {
+    let mut display = DisplayOptions::default();
+    if let Some(mode) = config.compact_mode {
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "full" => display.compact_mode = CompactMode::Full,
+            "icons" => display.compact_mode = CompactMode::Icons,
+            "count" => display.compact_mode = CompactMode::Count,
+            _ => warnings.push(format!(
+                "Config {}: display.compact_mode {:?} is invalid (expected full, icons or count); using full.",
+                source, mode
+            )),
+        }
+    }
+    if let Some(max_items) = config.max_items {
+        display.max_items = if max_items == 0 {
+            None
+        } else {
+            Some(max_items as usize)
+        };
+    }
+    if let Some(max_label_length) = config.max_label_length {
+        display.max_label_length = if max_label_length == 0 {
+            None
+        } else {
+            Some(max_label_length as usize)
+        };
+    }
+    if let Some(separator) = config.separator {
+        display.separator = separator;
+    }
+    if let Some(no_color) = config.no_color {
+        display.no_color = no_color;
+    }
+    if let Some(empty_label) = config.empty_label {
+        display.empty_label = empty_label;
+    }
+    if let Some(hide_when_empty) = config.hide_when_empty {
+        display.hide_when_empty = hide_when_empty;
+    }
+    if let Some(show_cache_age) = config.show_cache_age {
+        display.show_cache_age = show_cache_age;
+    }
+    display
 }
 
 fn parse_config(raw: &str, source: &str) -> ParsedConfig {
@@ -151,6 +218,7 @@ fn parse_config(raw: &str, source: &str) -> ParsedConfig {
             parsed.cache_ttl_seconds = ttl;
         }
     }
+    parsed.display = parse_display_config(config.display, source, &mut parsed.warnings);
 
     let mut overrides = Vec::new();
     let warnings = &mut parsed.warnings;
@@ -444,5 +512,43 @@ mod tests {
         assert_eq!(unmatched.name, "CH343 USB-UART");
         assert_eq!(unmatched.icon, "chip-icon");
         assert_eq!(unmatched.color, "#94e2d5");
+    }
+
+    #[test]
+    fn parse_config_parses_display_options_and_warns_on_invalid_mode() {
+        let raw = r#"{
+            "display": {
+                "compact_mode": "icons",
+                "max_items": 4,
+                "max_label_length": 18,
+                "separator": " | ",
+                "no_color": true,
+                "empty_label": "None",
+                "hide_when_empty": true,
+                "show_cache_age": true
+            }
+        }"#;
+        let parsed = parse_config(raw, "test.json");
+        assert!(parsed.valid);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.display.compact_mode, CompactMode::Icons);
+        assert_eq!(parsed.display.max_items, Some(4));
+        assert_eq!(parsed.display.max_label_length, Some(18));
+        assert_eq!(parsed.display.separator, " | ");
+        assert!(parsed.display.no_color);
+        assert_eq!(parsed.display.empty_label, "None");
+        assert!(parsed.display.hide_when_empty);
+        assert!(parsed.display.show_cache_age);
+
+        let parsed = parse_config(
+            r#"{ "display": { "compact_mode": "weird", "max_items": 0, "max_label_length": 0 } }"#,
+            "test.json",
+        );
+        assert!(parsed.valid);
+        assert_eq!(parsed.display.compact_mode, CompactMode::Full);
+        assert_eq!(parsed.display.max_items, None);
+        assert_eq!(parsed.display.max_label_length, None);
+        assert_eq!(parsed.warnings.len(), 1);
+        assert!(parsed.warnings[0].contains("display.compact_mode"));
     }
 }
