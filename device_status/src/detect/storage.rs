@@ -188,150 +188,25 @@ pub(crate) fn scan_usb_storage(
         }
     };
 
-    // Disk index -> drive letters, via Win32_DiskDriveToDiskPartition and
-    // Win32_LogicalDiskToPartition, joined once in memory.
-    let disk_index_to_letters: HashMap<i32, Vec<String>> = {
-        #[derive(Deserialize, Debug)]
-        struct AssocRow {
-            #[serde(rename = "Antecedent")]
-            antecedent: String,
-            #[serde(rename = "Dependent")]
-            dependent: String,
-        }
-
-        fn extract_device_id(wmi_ref: &str) -> Option<String> {
-            let key = "DeviceID=\"";
-            let start = wmi_ref.find(key)? + key.len();
-            let rest = &wmi_ref[start..];
-            let end = rest.find('"')?;
-            Some(rest[..end].replace("\\\\", "\\"))
-        }
-
-        fn extract_physical_drive_index(device_id: &str) -> Option<i32> {
-            device_id
-                .to_uppercase()
-                .rsplit("PHYSICALDRIVE")
-                .next()?
-                .parse()
-                .ok()
-        }
-
-        let disk_to_partition: Vec<AssocRow> =
-            match wmi_con.raw_query("SELECT * FROM Win32_DiskDriveToDiskPartition") {
-                Ok(rows) => rows,
-                Err(err) => {
-                    warnings.push(format!(
-                        "Disk-to-partition query failed; drive letters may be missing: {}",
-                        err
-                    ));
-                    Vec::new()
-                }
-            };
-
-        let mut partition_id_to_disk_index: HashMap<String, i32> = HashMap::new();
-        for row in &disk_to_partition {
-            if let (Some(disk_id), Some(part_id)) = (
-                extract_device_id(&row.antecedent),
-                extract_device_id(&row.dependent),
-            ) {
-                if let Some(idx) = extract_physical_drive_index(&disk_id) {
-                    partition_id_to_disk_index.insert(part_id, idx);
-                }
-            }
-        }
-
-        let partition_to_logical: Vec<AssocRow> =
-            match wmi_con.raw_query("SELECT * FROM Win32_LogicalDiskToPartition") {
-                Ok(rows) => rows,
-                Err(err) => {
-                    warnings.push(format!(
-                        "Partition-to-volume query failed; drive letters may be missing: {}",
-                        err
-                    ));
-                    Vec::new()
-                }
-            };
-
-        let mut map: HashMap<i32, Vec<String>> = HashMap::new();
-        for row in &partition_to_logical {
-            if let (Some(part_id), Some(letter)) = (
-                extract_device_id(&row.antecedent),
-                extract_device_id(&row.dependent),
-            ) {
-                if let Some(&disk_idx) = partition_id_to_disk_index.get(&part_id) {
-                    let letter = letter.trim().trim_end_matches('\\').to_string();
-                    if !letter.is_empty() {
-                        let letters = map.entry(disk_idx).or_default();
-                        if !letters
-                            .iter()
-                            .any(|existing| existing.eq_ignore_ascii_case(&letter))
-                        {
-                            letters.push(letter);
-                        }
-                    }
-                }
-            }
-        }
-        for letters in map.values_mut() {
-            letters.sort_by(|a, b| compare_drive_ports(a, b));
-        }
-        map
+    let has_usb_disk = disks.iter().any(|disk| {
+        disk.index
+            .map(|i| usb_physical_disk_indices.contains(&i))
+            .unwrap_or(false)
+            || disk.interface_type.as_deref() == Some("USB")
+            || disk
+                .pnp_device_id
+                .as_deref()
+                .map(|id| id.to_uppercase().starts_with("USBSTOR"))
+                .unwrap_or(false)
+    });
+    let (disk_index_to_letters, logical_volumes) = if has_usb_disk {
+        (
+            map_disk_letters(wmi_con, warnings),
+            scan_logical_volumes(wmi_con, warnings),
+        )
+    } else {
+        (HashMap::new(), HashMap::new())
     };
-
-    #[derive(Deserialize, Debug)]
-    #[serde(rename_all = "PascalCase")]
-    struct LogicalDiskRow {
-        #[serde(default)]
-        device_id: Option<String>,
-        #[serde(default)]
-        volume_name: Option<String>,
-        #[serde(default)]
-        file_system: Option<String>,
-        #[serde(default)]
-        size: Option<u64>,
-        #[serde(default)]
-        free_space: Option<u64>,
-    }
-
-    let logical_disks: Vec<LogicalDiskRow> = match wmi_con.raw_query(
-        "SELECT DeviceID, VolumeName, FileSystem, Size, FreeSpace FROM Win32_LogicalDisk",
-    ) {
-        Ok(rows) => rows,
-        Err(err) => {
-            warnings.push(format!(
-                "Logical disk query failed; volume details may be missing: {}",
-                err
-            ));
-            Vec::new()
-        }
-    };
-    let mut logical_volumes: HashMap<String, VolumeInfo> = HashMap::new();
-    for disk in logical_disks {
-        let LogicalDiskRow {
-            device_id,
-            volume_name,
-            file_system,
-            size,
-            free_space,
-        } = disk;
-        let Some(device_id) = clean_opt(device_id) else {
-            continue;
-        };
-        let mut letter = device_id.trim_end_matches('\\').to_uppercase();
-        if !letter.ends_with(':') {
-            letter.push(':');
-        }
-        logical_volumes.insert(
-            letter.clone(),
-            VolumeInfo {
-                letter,
-                label: clean_opt(volume_name),
-                file_system: clean_opt(file_system),
-                capacity: size.map(format_size),
-                free_space: free_space.map(format_size),
-            },
-        );
-    }
 
     for disk in disks {
         let DiskDriveRow {
@@ -463,6 +338,158 @@ pub(crate) fn scan_usb_storage(
         drive_pnpids,
         container_index,
     }
+}
+
+fn map_disk_letters(
+    wmi_con: &WMIConnection,
+    warnings: &mut Vec<String>,
+) -> HashMap<i32, Vec<String>> {
+    #[derive(Deserialize, Debug)]
+    struct AssocRow {
+        #[serde(rename = "Antecedent")]
+        antecedent: String,
+        #[serde(rename = "Dependent")]
+        dependent: String,
+    }
+
+    fn extract_device_id(wmi_ref: &str) -> Option<String> {
+        let key = "DeviceID=\"";
+        let start = wmi_ref.find(key)? + key.len();
+        let rest = &wmi_ref[start..];
+        let end = rest.find('"')?;
+        Some(rest[..end].replace("\\\\", "\\"))
+    }
+
+    fn extract_physical_drive_index(device_id: &str) -> Option<i32> {
+        device_id
+            .to_uppercase()
+            .rsplit("PHYSICALDRIVE")
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    let disk_to_partition: Vec<AssocRow> =
+        match wmi_con.raw_query("SELECT * FROM Win32_DiskDriveToDiskPartition") {
+            Ok(rows) => rows,
+            Err(err) => {
+                warnings.push(format!(
+                    "Disk-to-partition query failed; drive letters may be missing: {}",
+                    err
+                ));
+                Vec::new()
+            }
+        };
+
+    let mut partition_id_to_disk_index: HashMap<String, i32> = HashMap::new();
+    for row in &disk_to_partition {
+        if let (Some(disk_id), Some(part_id)) = (
+            extract_device_id(&row.antecedent),
+            extract_device_id(&row.dependent),
+        ) {
+            if let Some(idx) = extract_physical_drive_index(&disk_id) {
+                partition_id_to_disk_index.insert(part_id, idx);
+            }
+        }
+    }
+
+    let partition_to_logical: Vec<AssocRow> =
+        match wmi_con.raw_query("SELECT * FROM Win32_LogicalDiskToPartition") {
+            Ok(rows) => rows,
+            Err(err) => {
+                warnings.push(format!(
+                    "Partition-to-volume query failed; drive letters may be missing: {}",
+                    err
+                ));
+                Vec::new()
+            }
+        };
+
+    let mut map: HashMap<i32, Vec<String>> = HashMap::new();
+    for row in &partition_to_logical {
+        if let (Some(part_id), Some(letter)) = (
+            extract_device_id(&row.antecedent),
+            extract_device_id(&row.dependent),
+        ) {
+            if let Some(&disk_idx) = partition_id_to_disk_index.get(&part_id) {
+                let letter = letter.trim().trim_end_matches('\\').to_string();
+                if !letter.is_empty() {
+                    let letters = map.entry(disk_idx).or_default();
+                    if !letters
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&letter))
+                    {
+                        letters.push(letter);
+                    }
+                }
+            }
+        }
+    }
+    for letters in map.values_mut() {
+        letters.sort_by(|a, b| compare_drive_ports(a, b));
+    }
+    map
+}
+
+fn scan_logical_volumes(
+    wmi_con: &WMIConnection,
+    warnings: &mut Vec<String>,
+) -> HashMap<String, VolumeInfo> {
+    #[derive(Deserialize, Debug)]
+    #[serde(rename_all = "PascalCase")]
+    struct LogicalDiskRow {
+        #[serde(default)]
+        device_id: Option<String>,
+        #[serde(default)]
+        volume_name: Option<String>,
+        #[serde(default)]
+        file_system: Option<String>,
+        #[serde(default)]
+        size: Option<u64>,
+        #[serde(default)]
+        free_space: Option<u64>,
+    }
+
+    let logical_disks: Vec<LogicalDiskRow> = match wmi_con.raw_query(
+        "SELECT DeviceID, VolumeName, FileSystem, Size, FreeSpace FROM Win32_LogicalDisk",
+    ) {
+        Ok(rows) => rows,
+        Err(err) => {
+            warnings.push(format!(
+                "Logical disk query failed; volume details may be missing: {}",
+                err
+            ));
+            Vec::new()
+        }
+    };
+    let mut logical_volumes: HashMap<String, VolumeInfo> = HashMap::new();
+    for disk in logical_disks {
+        let LogicalDiskRow {
+            device_id,
+            volume_name,
+            file_system,
+            size,
+            free_space,
+        } = disk;
+        let Some(device_id) = clean_opt(device_id) else {
+            continue;
+        };
+        let mut letter = device_id.trim_end_matches('\\').to_uppercase();
+        if !letter.ends_with(':') {
+            letter.push(':');
+        }
+        logical_volumes.insert(
+            letter.clone(),
+            VolumeInfo {
+                letter,
+                label: clean_opt(volume_name),
+                file_system: clean_opt(file_system),
+                capacity: size.map(format_size),
+                free_space: free_space.map(format_size),
+            },
+        );
+    }
+    logical_volumes
 }
 
 #[cfg(test)]

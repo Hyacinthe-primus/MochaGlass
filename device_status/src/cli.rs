@@ -3,11 +3,12 @@ use std::time::Instant;
 
 use crate::cache::{cache_path, current_unix_seconds, read_cache, CACHE_VERSION};
 use crate::config::load_config;
-use crate::detect::{detect_usb_extras, resolve_serial_ports};
+use crate::detect::{detect_usb_extras_timed, resolve_serial_ports};
 use crate::format::{
     device_label, kind_label, sort_devices, storage_summary, vid_pid, volume_summary, OutputFormat,
 };
 use crate::model::{CompactMode, DisplayOptions};
+use crate::platform::usb_device_signature;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CliOptions {
@@ -15,6 +16,7 @@ pub(crate) struct CliOptions {
     pub(crate) doctor: bool,
     pub(crate) debug: bool,
     pub(crate) config: Option<PathBuf>,
+    pub(crate) watch: bool,
     pub(crate) compact_mode: Option<CompactMode>,
     pub(crate) max_items: Option<usize>,
     pub(crate) max_label_length: Option<usize>,
@@ -77,6 +79,7 @@ where
         doctor: false,
         debug: false,
         config: None,
+        watch: false,
         compact_mode: None,
         max_items: None,
         max_label_length: None,
@@ -92,6 +95,7 @@ where
             "-h" | "--help" => return Ok(CliOutcome::Help),
             "-V" | "--version" => return Ok(CliOutcome::Version),
             "--doctor" => options.doctor = true,
+            "--watch" => options.watch = true,
             "--debug" => options.debug = true,
             "--no-color" => options.no_color = true,
             "--hide-when-empty" => options.hide_when_empty = true,
@@ -189,7 +193,7 @@ pub(crate) fn apply_display_overrides(display: &mut DisplayOptions, options: &Cl
 
 pub(crate) fn print_help() {
     println!(
-        "device_status {}\n\nUSAGE:\n    device_status [OPTIONS]\n\nOPTIONS:\n    --format <yasb|json|plain|waybar>  Output format (default: yasb)\n    --compact-mode <full|icons|count>  Bar chip style (default: full)\n    --max-items <N>                    Show at most N devices, then +K (0 = unlimited)\n    --max-label-length <N>             Truncate device labels to N chars (0 = unlimited)\n    --separator <text>                 Separator between chips (default: \" \u{2022} \")\n    --no-color                         Emit bar labels without inline colors\n    --empty-label <text>               Label when no devices are connected\n    --hide-when-empty                  Emit an empty compact label when no devices\n    --show-cache-age                   Add cache age to the tooltip\n    --doctor                           Print a fresh diagnostic report and exit\n    --debug                            Print debug diagnostics to stderr\n    --config <path>                    Use a specific config file\n    -h, --help                         Print help\n    -V, --version                      Print version\n\nENVIRONMENT:\n    DEVICE_STATUS_CONFIG   Override the config file path\n    DEVICE_STATUS_DEBUG    Enable debug output (same as --debug)\n\nDefault config: %USERPROFILE%\\.config\\device_status\\config.json",
+        "device_status {}\n\nUSAGE:\n    device_status [OPTIONS]\n\nOPTIONS:\n    --format <yasb|json|plain|waybar>  Output format (default: yasb)\n    --compact-mode <full|icons|count>  Bar chip style (default: full)\n    --max-items <N>                    Show at most N devices, then +K (0 = unlimited)\n    --max-label-length <N>             Truncate device labels to N chars (0 = unlimited)\n    --separator <text>                 Separator between chips (default: \" \u{2022} \")\n    --no-color                         Emit bar labels without inline colors\n    --empty-label <text>               Label when no devices are connected\n    --hide-when-empty                  Emit an empty compact label when no devices\n    --show-cache-age                   Add cache age to the tooltip\n    --doctor                           Print a fresh diagnostic report and exit\n    --watch                            Keep the cache fresh in the background\n    --debug                            Print debug diagnostics to stderr\n    --config <path>                    Use a specific config file\n    -h, --help                         Print help\n    -V, --version                      Print version\n\nENVIRONMENT:\n    DEVICE_STATUS_CONFIG   Override the config file path\n    DEVICE_STATUS_DEBUG    Enable debug output (same as --debug)\n\nDefault config: %USERPROFILE%\\.config\\device_status\\config.json",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -215,6 +219,10 @@ pub(crate) fn run_doctor(config_override: Option<&Path>) -> i32 {
     };
     println!("Config     : {}", config_status);
     println!("Cache TTL  : {}s", config.cache_ttl_seconds);
+    println!(
+        "USB snapshot: {}",
+        usb_device_signature().unwrap_or_else(|| "unavailable".to_string())
+    );
 
     let cache_path = cache_path();
     match read_cache(&cache_path) {
@@ -250,7 +258,7 @@ pub(crate) fn run_doctor(config_override: Option<&Path>) -> i32 {
     warnings.extend(serial_warnings);
 
     let extras_start = Instant::now();
-    let (extras, extra_warnings) = detect_usb_extras();
+    let (extras, extra_warnings, timings) = detect_usb_extras_timed();
     let extras_elapsed = extras_start.elapsed();
     let extras_count = extras.len();
     warnings.extend(extra_warnings);
@@ -263,9 +271,12 @@ pub(crate) fn run_doctor(config_override: Option<&Path>) -> i32 {
         serial_count
     );
     println!(
-        "USB scan   : {:.1} ms, {} device(s)",
+        "USB scan   : {:.1} ms, {} device(s) [storage {:.1} ms, phones {:.1} ms, WPD {:.1} ms]",
         extras_elapsed.as_secs_f64() * 1000.0,
-        extras_count
+        extras_count,
+        timings.storage_ms,
+        timings.phones_ms,
+        timings.wpd_ms
     );
     println!("Devices ({}):", devices.len());
     for device in &devices {
@@ -331,6 +342,7 @@ mod tests {
             doctor: false,
             debug: false,
             config: None,
+            watch: false,
             compact_mode: None,
             max_items: None,
             max_label_length: None,

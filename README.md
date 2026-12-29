@@ -369,6 +369,8 @@ Each entry matches by any combination of `port`, `vid`, `pid`, and `serial`; at 
 
 The `display` block controls bar presentation: `compact_mode` (`full`, `icons`, or `count`), `max_items` (`0` = unlimited; extra devices collapse into `+K`), `max_label_length` (`0` = unlimited; truncates labels with `…`), `separator`, `no_color` (render the bar label without inline color spans), `empty_label`, `hide_when_empty` (emit an empty compact label so YASB can hide the widget), and `show_cache_age` (append cache age to the tooltip). Command-line options override these values.
 
+The USB drive/phone cache is validated against a native Windows USB topology signature, so plugging or unplugging a device triggers a synchronous rescan on the next poll instead of waiting for the TTL. When the cache only expires normally, `device_status` returns the cached result immediately and refreshes in a detached background process (stale-while-revalidate), keeping polls fast. Run `device_status.exe --watch` to keep the cache fresh in a resident loop that checks the topology every two seconds.
+
 The JSON output includes `warnings` and `cache_age_seconds`. Scan warnings (for example if WMI or COM initialization fails) are appended to the tooltip. Run the tests with `cargo test --locked`.
 
 ### Command line options
@@ -385,11 +387,12 @@ device_status.exe --max-items 3 --max-label-length 24 --separator " | "
 device_status.exe --no-color --empty-label "None" --hide-when-empty
 device_status.exe --show-cache-age
 device_status.exe --doctor           # fresh scan with timings, cache/config state and warnings
+device_status.exe --watch            # keep the extras cache fresh in a resident loop
 device_status.exe --debug            # debug diagnostics on stderr
 device_status.exe --config C:\path\to\config.json
 ```
 
-`--format json` includes the structured `devices` array (kind, port, name, icon, color, IDs, manufacturer, serial, capacity, drive `volumes` and phone `storages`). The default `yasb` format keeps the `compact`, `count`, `tooltip`, `warnings`, and `cache_age_seconds` contract used by the bar. `--format waybar` emits `text` (uncolored compact label), Pango-escaped `tooltip`, and `class` (`has-devices` or `empty`). `--doctor` bypasses the cache, performs a fresh serial and USB scan, and prints per-stage timings without writing the cache.
+`--format json` includes the structured `devices` array (kind, port, name, icon, color, IDs, manufacturer, serial, capacity, drive `volumes` and phone `storages`). The default `yasb` format keeps the `compact`, `count`, `tooltip`, `warnings`, and `cache_age_seconds` contract used by the bar. `--format waybar` emits `text` (uncolored compact label), Pango-escaped `tooltip`, and `class` (`has-devices` or `empty`). `--doctor` bypasses the cache, performs a fresh serial and USB scan, prints the USB snapshot and a storage/phone/WPD timing breakdown, and does not write the cache. `--watch` is optional; the normal command already refreshes in the background when its cache expires.
 
 ---
 

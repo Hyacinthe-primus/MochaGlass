@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wmi::WMIConnection;
 
@@ -126,6 +126,7 @@ pub(crate) fn scan_phones(
     wmi_con: &WMIConnection,
     scan: &mut StorageScan,
     warnings: &mut Vec<String>,
+    wpd_ms: &mut f64,
 ) {
     let StorageScan {
         drives: out,
@@ -199,10 +200,12 @@ pub(crate) fn scan_phones(
                     &device_id,
                 );
                 if out[idx].storages.is_empty() {
+                    let wpd_start = Instant::now();
                     out[idx].storages = wpd_phone_storages_with_timeout(
                         &device_id,
                         Duration::from_millis(WPD_QUERY_TIMEOUT_MILLIS),
                     );
+                    *wpd_ms += wpd_start.elapsed().as_secs_f64() * 1000.0;
                 }
             }
             if debug_enabled() {
@@ -283,10 +286,12 @@ pub(crate) fn scan_phones(
             }
         }
 
+        let wpd_start = Instant::now();
         let storages = wpd_phone_storages_with_timeout(
             &device_id,
             Duration::from_millis(WPD_QUERY_TIMEOUT_MILLIS),
         );
+        *wpd_ms += wpd_start.elapsed().as_secs_f64() * 1000.0;
         let idx = out.len();
         out.push(DeviceInfo {
             kind: DeviceKind::Phone,

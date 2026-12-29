@@ -9,12 +9,22 @@ mod platform;
 #[cfg(test)]
 mod test_support;
 
-use cli::{apply_display_overrides, parse_args, print_help, run_doctor, CliOutcome};
+use cli::{apply_display_overrides, parse_args, print_help, run_doctor, CliOptions, CliOutcome};
 use config::load_config;
 use detect::resolve_serial_ports;
-use format::{format_output, sort_devices};
+use format::{format_output, sort_devices, OutputFormat};
+
+enum Outcome {
+    Output(String),
+    Exit(i32),
+}
 
 fn main() {
+    if std::env::args().skip(1).any(|arg| arg == "--refresh-cache") {
+        cache::refresh_cache_now();
+        return;
+    }
+
     let outcome = match parse_args(std::env::args().skip(1)) {
         Ok(outcome) => outcome,
         Err(err) => {
@@ -35,9 +45,26 @@ fn main() {
         CliOutcome::Run(options) => options,
     };
     debug::set_debug(options.debug);
+    let format = options.format;
 
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(options)));
+    match result {
+        Ok(Outcome::Output(text)) => println!("{}", text),
+        Ok(Outcome::Exit(code)) => std::process::exit(code),
+        Err(_) => {
+            eprintln!("device_status: unexpected internal error; emitting fallback output");
+            println!("{}", fallback_output(format));
+        }
+    }
+}
+
+fn run(options: CliOptions) -> Outcome {
+    if options.watch {
+        let config = load_config(options.config.as_deref());
+        return Outcome::Exit(cache::watch_loop(config.cache_ttl_seconds));
+    }
     if options.doctor {
-        std::process::exit(run_doctor(options.config.as_deref()));
+        return Outcome::Exit(run_doctor(options.config.as_deref()));
     }
 
     let config = load_config(options.config.as_deref());
@@ -53,14 +80,24 @@ fn main() {
     devices.append(&mut extras);
     sort_devices(&mut devices);
 
-    println!(
-        "{}",
-        format_output(
-            &devices,
-            &warnings,
-            cache_age_seconds,
-            options.format,
-            &display
-        )
-    );
+    Outcome::Output(format_output(
+        &devices,
+        &warnings,
+        cache_age_seconds,
+        options.format,
+        &display,
+    ))
+}
+
+fn fallback_output(format: OutputFormat) -> String {
+    match format {
+        OutputFormat::Yasb | OutputFormat::Json => {
+            "{\"compact\":\"Scan error\",\"count\":0,\"tooltip\":\"Device status encountered an internal error\",\"warnings\":[\"Internal device scan error\"],\"cache_age_seconds\":0}".to_string()
+        }
+        OutputFormat::Plain => "warning: internal device scan error".to_string(),
+        OutputFormat::Waybar => {
+            "{\"text\":\"Scan error\",\"tooltip\":\"Internal device scan error\",\"class\":\"error\"}"
+                .to_string()
+        }
+    }
 }

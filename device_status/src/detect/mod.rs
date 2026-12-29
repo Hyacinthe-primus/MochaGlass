@@ -2,6 +2,8 @@ mod phones;
 mod serial;
 mod storage;
 
+use std::time::Instant;
+
 use wmi::{COMLibrary, WMIConnection};
 
 use crate::debug::debug_enabled;
@@ -82,8 +84,21 @@ pub(crate) fn wpd_wraps_disk(wpd_device_id_upper: &str, disk_pnp_device_id: &str
     !transformed.is_empty() && wpd_device_id_upper.contains(&transformed)
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ScanTimings {
+    pub(crate) storage_ms: f64,
+    pub(crate) phones_ms: f64,
+    pub(crate) wpd_ms: f64,
+}
+
 pub(crate) fn detect_usb_extras() -> (Vec<DeviceInfo>, Vec<String>) {
+    let (devices, warnings, _) = detect_usb_extras_timed();
+    (devices, warnings)
+}
+
+pub(crate) fn detect_usb_extras_timed() -> (Vec<DeviceInfo>, Vec<String>, ScanTimings) {
     let mut warnings = Vec::new();
+    let mut timings = ScanTimings::default();
 
     let com_con = match COMLibrary::new() {
         Ok(con) => con,
@@ -92,7 +107,7 @@ pub(crate) fn detect_usb_extras() -> (Vec<DeviceInfo>, Vec<String>) {
                 "COM initialization failed; USB drives and phones were not scanned: {}",
                 err
             ));
-            return (Vec::new(), warnings);
+            return (Vec::new(), warnings, timings);
         }
     };
     let wmi_con = match WMIConnection::new(com_con) {
@@ -102,20 +117,31 @@ pub(crate) fn detect_usb_extras() -> (Vec<DeviceInfo>, Vec<String>) {
                 "WMI connection failed; USB drives and phones were not scanned: {}",
                 err
             ));
-            return (Vec::new(), warnings);
+            return (Vec::new(), warnings, timings);
         }
     };
 
+    let storage_start = Instant::now();
     let mut scan = scan_usb_storage(&wmi_con, com_con, &mut warnings);
-    scan_phones(&wmi_con, &mut scan, &mut warnings);
+    timings.storage_ms = storage_start.elapsed().as_secs_f64() * 1000.0;
+
+    let phones_start = Instant::now();
+    let mut wpd_ms = 0.0;
+    scan_phones(&wmi_con, &mut scan, &mut warnings, &mut wpd_ms);
+    timings.phones_ms = phones_start.elapsed().as_secs_f64() * 1000.0;
+    timings.wpd_ms = wpd_ms;
 
     if debug_enabled() {
+        eprintln!(
+            "[debug] timings: storage={:.1}ms phones={:.1}ms (wpd={:.1}ms)",
+            timings.storage_ms, timings.phones_ms, timings.wpd_ms
+        );
         for warning in &warnings {
             eprintln!("[debug] warning: {}", warning);
         }
     }
 
-    (scan.drives, warnings)
+    (scan.drives, warnings, timings)
 }
 
 #[cfg(test)]

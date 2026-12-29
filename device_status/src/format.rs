@@ -144,7 +144,7 @@ fn format_compact_inner(
                 format!("{} {}", escape_html(&device.icon), escape_html(&label))
             }
             CompactMode::Icons => escape_html(&device.icon),
-            CompactMode::Count => unreachable!(),
+            CompactMode::Count => String::new(),
         };
         if colored {
             chips.push(format!(

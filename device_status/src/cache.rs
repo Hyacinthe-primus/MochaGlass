@@ -1,16 +1,20 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::debug::debug_enabled;
 use crate::detect::detect_usb_extras;
 use crate::model::DeviceInfo;
+use crate::platform::usb_device_signature;
 
-pub(crate) const CACHE_VERSION: u32 = 4;
+pub(crate) const CACHE_VERSION: u32 = 5;
 const CACHE_LOCK_STALE_SECONDS: u64 = 30;
 const CACHE_WAIT_ATTEMPTS: u32 = 10;
 const CACHE_WAIT_MILLIS: u64 = 100;
+const STALE_REFRESH_FALLBACK_SECONDS: u64 = 120;
+const WATCH_INTERVAL_SECONDS: u64 = 2;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Cache {
@@ -19,6 +23,8 @@ pub(crate) struct Cache {
     pub(crate) devices: Vec<DeviceInfo>,
     #[serde(default)]
     pub(crate) warnings: Vec<String>,
+    #[serde(default)]
+    pub(crate) signature: Option<String>,
 }
 
 pub(crate) fn cache_path() -> PathBuf {
@@ -38,6 +44,13 @@ pub(crate) fn current_unix_seconds() -> u64 {
 
 fn cache_is_fresh(now: u64, timestamp: u64, ttl: u64) -> bool {
     now >= timestamp && now - timestamp < ttl
+}
+
+fn signature_matches(cached: &Option<String>, current: Option<&str>) -> bool {
+    match current {
+        Some(current) => cached.as_deref() == Some(current),
+        None => true,
+    }
 }
 
 pub(crate) fn read_cache(path: &Path) -> Option<Cache> {
@@ -97,12 +110,127 @@ fn release_lock(lock_path: &Path) {
     let _ = fs::remove_file(lock_path);
 }
 
+fn store_cache(
+    path: &Path,
+    devices: &[DeviceInfo],
+    warnings: &[String],
+    timestamp: u64,
+    signature: Option<String>,
+) {
+    let cache = Cache {
+        version: CACHE_VERSION,
+        timestamp,
+        devices: devices.to_vec(),
+        warnings: warnings.to_vec(),
+        signature,
+    };
+    if let Ok(json) = serde_json::to_string(&cache) {
+        if let Err(err) = write_cache_atomic(path, &json) {
+            if debug_enabled() {
+                eprintln!("[debug] cache write failed: {}", err);
+            }
+        }
+    }
+}
+
+/// Force a fresh extras scan while holding the cache lock. Used by the
+/// background refresh child and the optional watch loop.
+pub(crate) fn refresh_cache_now() -> bool {
+    let lock_path = cache_lock_path();
+    if !try_acquire_lock(&lock_path) {
+        if debug_enabled() {
+            eprintln!("[debug] cache refresh skipped; lock already held");
+        }
+        return false;
+    }
+    let (devices, warnings) = detect_usb_extras();
+    let timestamp = current_unix_seconds();
+    let signature = usb_device_signature();
+    store_cache(&cache_path(), &devices, &warnings, timestamp, signature);
+    release_lock(&lock_path);
+    true
+}
+
+fn spawn_background_refresh() -> bool {
+    if cache_lock_path().exists() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg("--refresh-cache")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    match command.spawn() {
+        Ok(_) => true,
+        Err(err) => {
+            if debug_enabled() {
+                eprintln!("[debug] failed to spawn background cache refresh: {}", err);
+            }
+            false
+        }
+    }
+}
+
+/// Optional resident loop that keeps the extras cache fresh and reacts quickly
+/// to native USB topology changes.
+pub(crate) fn watch_loop(ttl_seconds: u64) -> i32 {
+    if debug_enabled() {
+        eprintln!("[debug] watch mode started (ttl={}s)", ttl_seconds);
+    }
+    loop {
+        let signature = usb_device_signature();
+        let cache_path = cache_path();
+        let now = current_unix_seconds();
+        let needs_refresh = match read_cache(&cache_path) {
+            Some(cache) if cache.version == CACHE_VERSION => {
+                !cache_is_fresh(now, cache.timestamp, ttl_seconds)
+                    || !signature_matches(&cache.signature, signature.as_deref())
+            }
+            _ => true,
+        };
+        if needs_refresh {
+            refresh_cache_now();
+        }
+        std::thread::sleep(Duration::from_secs(WATCH_INTERVAL_SECONDS));
+    }
+}
+
 pub(crate) fn get_usb_extras_throttled(ttl_seconds: u64) -> (Vec<DeviceInfo>, Vec<String>, u64) {
     let cache_path = cache_path();
     let now = current_unix_seconds();
-    if let Some(cached) = read_cache(&cache_path) {
-        if cached.version == CACHE_VERSION && cache_is_fresh(now, cached.timestamp, ttl_seconds) {
-            return (cached.devices, cached.warnings, now - cached.timestamp);
+    let signature = usb_device_signature();
+
+    if let Some(cached) = read_cache(&cache_path).filter(|cache| cache.version == CACHE_VERSION) {
+        let age = now.saturating_sub(cached.timestamp);
+        let fresh = cache_is_fresh(now, cached.timestamp, ttl_seconds)
+            && signature_matches(&cached.signature, signature.as_deref());
+        if fresh {
+            return (cached.devices, cached.warnings, age);
+        }
+
+        let topology_changed = !signature_matches(&cached.signature, signature.as_deref());
+        if ttl_seconds > 0
+            && !topology_changed
+            && age <= STALE_REFRESH_FALLBACK_SECONDS
+            && spawn_background_refresh()
+        {
+            if debug_enabled() {
+                eprintln!(
+                    "[debug] returning stale cache (age {}s); background refresh started",
+                    age
+                );
+            }
+            return (cached.devices, cached.warnings, age);
         }
     }
 
@@ -110,28 +238,24 @@ pub(crate) fn get_usb_extras_throttled(ttl_seconds: u64) -> (Vec<DeviceInfo>, Ve
     if try_acquire_lock(&lock_path) {
         // Another process may have refreshed between our first read and lock.
         let now = current_unix_seconds();
-        if let Some(cached) = read_cache(&cache_path) {
-            if cached.version == CACHE_VERSION && cache_is_fresh(now, cached.timestamp, ttl_seconds)
+        let signature = usb_device_signature();
+        if let Some(cached) = read_cache(&cache_path).filter(|cache| cache.version == CACHE_VERSION)
+        {
+            if cache_is_fresh(now, cached.timestamp, ttl_seconds)
+                && signature_matches(&cached.signature, signature.as_deref())
             {
                 release_lock(&lock_path);
-                return (cached.devices, cached.warnings, now - cached.timestamp);
+                return (
+                    cached.devices,
+                    cached.warnings,
+                    now.saturating_sub(cached.timestamp),
+                );
             }
         }
 
         let (devices, warnings) = detect_usb_extras();
-        let cache = Cache {
-            version: CACHE_VERSION,
-            timestamp: now,
-            devices: devices.clone(),
-            warnings: warnings.clone(),
-        };
-        if let Ok(json) = serde_json::to_string(&cache) {
-            if let Err(err) = write_cache_atomic(&cache_path, &json) {
-                if debug_enabled() {
-                    eprintln!("[debug] cache write failed: {}", err);
-                }
-            }
-        }
+        let timestamp = current_unix_seconds();
+        store_cache(&cache_path, &devices, &warnings, timestamp, signature);
         release_lock(&lock_path);
         return (devices, warnings, 0);
     }
@@ -140,28 +264,36 @@ pub(crate) fn get_usb_extras_throttled(ttl_seconds: u64) -> (Vec<DeviceInfo>, Ve
     for _ in 0..CACHE_WAIT_ATTEMPTS {
         std::thread::sleep(Duration::from_millis(CACHE_WAIT_MILLIS));
         let now = current_unix_seconds();
-        if let Some(cached) = read_cache(&cache_path) {
-            if cached.version == CACHE_VERSION && cache_is_fresh(now, cached.timestamp, ttl_seconds)
+        let signature = usb_device_signature();
+        if let Some(cached) = read_cache(&cache_path).filter(|cache| cache.version == CACHE_VERSION)
+        {
+            if cache_is_fresh(now, cached.timestamp, ttl_seconds)
+                && signature_matches(&cached.signature, signature.as_deref())
             {
-                return (cached.devices, cached.warnings, now - cached.timestamp);
+                return (
+                    cached.devices,
+                    cached.warnings,
+                    now.saturating_sub(cached.timestamp),
+                );
             }
         }
     }
 
     // Fall back to stale data if a refresh is still in progress.
-    if let Some(cached) = read_cache(&cache_path) {
-        if cached.version == CACHE_VERSION {
-            let now = current_unix_seconds();
-            return (
-                cached.devices,
-                cached.warnings,
-                now.saturating_sub(cached.timestamp),
-            );
-        }
+    if let Some(cached) = read_cache(&cache_path).filter(|cache| cache.version == CACHE_VERSION) {
+        let now = current_unix_seconds();
+        return (
+            cached.devices,
+            cached.warnings,
+            now.saturating_sub(cached.timestamp),
+        );
     }
 
     // No usable cache was ever written: scan directly rather than return empty.
     let (devices, warnings) = detect_usb_extras();
+    let timestamp = current_unix_seconds();
+    let signature = usb_device_signature();
+    store_cache(&cache_path, &devices, &warnings, timestamp, signature);
     (devices, warnings, 0)
 }
 
@@ -175,6 +307,16 @@ mod tests {
         assert!(cache_is_fresh(109, 100, 10));
         assert!(!cache_is_fresh(110, 100, 10));
         assert!(!cache_is_fresh(50, 100, 10));
+    }
+
+    #[test]
+    fn signature_matches_respects_current_signature() {
+        let cached = Some("aaa:1".to_string());
+        assert!(signature_matches(&cached, Some("aaa:1")));
+        assert!(!signature_matches(&cached, Some("bbb:2")));
+        assert!(!signature_matches(&None, Some("aaa:1")));
+        assert!(signature_matches(&cached, None));
+        assert!(signature_matches(&None, None));
     }
 
     #[test]
