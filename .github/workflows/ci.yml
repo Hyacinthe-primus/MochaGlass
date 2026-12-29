@@ -81,7 +81,7 @@ jobs:
               throw "device_status --format waybar is missing '$property'"
             }
           }
-          $help = & .\target\release\device_status.exe --help
+          $help = (& .\target\release\device_status.exe --help) -join "`n"
           if ($help -notmatch '--compact-mode') {
             throw "device_status --help is missing display options"
           }
