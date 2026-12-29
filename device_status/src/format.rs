@@ -819,10 +819,8 @@ mod tests {
         let devices = fixture_devices();
         let warnings = vec!["Fixture warning".to_string()];
         let actual = format_output(&devices, &warnings, 7, OutputFormat::Plain, &opts());
-        assert_eq!(
-            actual,
-            include_str!("../fixtures/expected_plain.txt").trim_end()
-        );
+        let expected = include_str!("../fixtures/expected_plain.txt").replace("\r\n", "\n");
+        assert_eq!(actual, expected.trim_end());
     }
 
     #[test]
