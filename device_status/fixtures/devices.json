@@ -1,0 +1,61 @@
+[
+  {
+    "kind": "board",
+    "port": "COM6",
+    "name": "ESP32-S3 USB Serial/JTAG",
+    "icon": "\uf2db",
+    "color": "#f9e2af",
+    "vid": "303A",
+    "pid": "1001",
+    "manufacturer": "Microsoft",
+    "description": "USB Serial Device",
+    "serial": "80:B5:4E:C7:14:1C",
+    "capacity": null,
+    "volumes": [],
+    "storages": []
+  },
+  {
+    "kind": "drive",
+    "port": "E:",
+    "name": "SanDisk Ultra",
+    "icon": "\uf0a0",
+    "color": "#94e2d5",
+    "vid": null,
+    "pid": null,
+    "manufacturer": "SanDisk",
+    "description": "Removable Media (SSD)",
+    "serial": "4C530001",
+    "capacity": "29.8 GB",
+    "volumes": [
+      {
+        "letter": "E:",
+        "label": "SANDISK",
+        "file_system": "exFAT",
+        "capacity": "29.8 GB",
+        "free_space": "12.4 GB"
+      }
+    ],
+    "storages": []
+  },
+  {
+    "kind": "phone",
+    "port": "",
+    "name": "Redmi 12",
+    "icon": "\uf3cd",
+    "color": "#a6e3a1",
+    "vid": "2717",
+    "pid": "FF40",
+    "manufacturer": "Xiaomi",
+    "description": "WPD",
+    "serial": "19B534857D74",
+    "capacity": null,
+    "volumes": [],
+    "storages": [
+      {
+        "name": "Internal shared storage",
+        "capacity": "104.0 GB",
+        "free_space": "20.8 GB"
+      }
+    ]
+  }
+]

@@ -10,6 +10,14 @@
     "hide_when_empty": false,
     "show_cache_age": false
   },
+  "ignore": {
+    "ports": [],
+    "vids": [],
+    "pids": [],
+    "serials": [],
+    "names": [],
+    "drive_letters": []
+  },
   "boards": [
     {
       "vid": "1A86",

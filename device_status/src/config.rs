@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::model::{clean_opt, CompactMode, DeviceInfo, DisplayOptions};
+use crate::model::{clean_opt, CompactMode, DeviceInfo, DeviceKind, DisplayOptions};
 
 pub(crate) const DEFAULT_EXTRAS_INTERVAL_SECONDS: u64 = 10;
 pub(crate) const MAX_CACHE_TTL_SECONDS: u64 = 3600;
@@ -16,6 +16,121 @@ pub(crate) struct UserConfig {
     pub(crate) cache_ttl_seconds: Option<u64>,
     #[serde(default)]
     pub(crate) display: DisplayConfig,
+    #[serde(default)]
+    pub(crate) ignore: IgnoreConfig,
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IgnoreConfig {
+    #[serde(default)]
+    pub(crate) ports: Vec<String>,
+    #[serde(default)]
+    pub(crate) vids: Vec<String>,
+    #[serde(default)]
+    pub(crate) pids: Vec<String>,
+    #[serde(default)]
+    pub(crate) serials: Vec<String>,
+    #[serde(default)]
+    pub(crate) names: Vec<String>,
+    #[serde(default)]
+    pub(crate) drive_letters: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct IgnoreRules {
+    pub(crate) ports: Vec<String>,
+    pub(crate) vids: Vec<String>,
+    pub(crate) pids: Vec<String>,
+    pub(crate) serials: Vec<String>,
+    pub(crate) names: Vec<String>,
+    pub(crate) drive_letters: Vec<String>,
+}
+
+impl IgnoreRules {
+    pub(crate) fn len(&self) -> usize {
+        self.ports.len()
+            + self.vids.len()
+            + self.pids.len()
+            + self.serials.len()
+            + self.names.len()
+            + self.drive_letters.len()
+    }
+
+    pub(crate) fn matches(&self, device: &DeviceInfo) -> bool {
+        let port = device.port.trim().to_uppercase();
+        let vid = device
+            .vid
+            .as_deref()
+            .map(|value| value.trim().to_uppercase());
+        let pid = device
+            .pid
+            .as_deref()
+            .map(|value| value.trim().to_uppercase());
+        let serial = device
+            .serial
+            .as_deref()
+            .map(|value| value.trim().to_uppercase());
+        let name = device.name.trim().to_lowercase();
+
+        if !port.is_empty() && self.ports.iter().any(|ignored| ignored == &port) {
+            return true;
+        }
+        if self
+            .vids
+            .iter()
+            .any(|ignored| vid.as_deref() == Some(ignored.as_str()))
+        {
+            return true;
+        }
+        if self
+            .pids
+            .iter()
+            .any(|ignored| pid.as_deref() == Some(ignored.as_str()))
+        {
+            return true;
+        }
+        if let Some(serial) = serial.as_deref() {
+            if self.serials.iter().any(|ignored| ignored == serial) {
+                return true;
+            }
+        }
+        if self.names.iter().any(|ignored| ignored == &name) {
+            return true;
+        }
+        if device.kind == DeviceKind::Drive {
+            let letters: Vec<String> = if device.volumes.is_empty() {
+                device
+                    .port
+                    .split(',')
+                    .map(|letter| letter.trim().to_uppercase())
+                    .filter(|letter| !letter.is_empty())
+                    .collect()
+            } else {
+                device
+                    .volumes
+                    .iter()
+                    .map(|volume| volume.letter.trim().to_uppercase())
+                    .collect()
+            };
+            if letters
+                .iter()
+                .any(|letter| self.drive_letters.iter().any(|ignored| ignored == letter))
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub(crate) fn filter_ignored(devices: &mut Vec<DeviceInfo>, rules: &IgnoreRules) -> usize {
+    if rules.len() == 0 {
+        return 0;
+    }
+    let before = devices.len();
+    devices.retain(|device| !rules.matches(device));
+    before - devices.len()
 }
 
 #[derive(Deserialize, Debug, Default, Clone)]
@@ -36,6 +151,7 @@ pub(crate) struct ParsedConfig {
     pub(crate) overrides: Vec<BoardOverride>,
     pub(crate) cache_ttl_seconds: u64,
     pub(crate) display: DisplayOptions,
+    pub(crate) ignore: IgnoreRules,
     pub(crate) warnings: Vec<String>,
     pub(crate) valid: bool,
 }
@@ -45,6 +161,7 @@ pub(crate) struct LoadedConfig {
     pub(crate) overrides: Vec<BoardOverride>,
     pub(crate) cache_ttl_seconds: u64,
     pub(crate) display: DisplayOptions,
+    pub(crate) ignore: IgnoreRules,
     pub(crate) warnings: Vec<String>,
     pub(crate) path: Option<PathBuf>,
     pub(crate) found: bool,
@@ -138,9 +255,97 @@ pub(crate) fn load_config(explicit: Option<&Path>) -> LoadedConfig {
     loaded.overrides = parsed.overrides;
     loaded.cache_ttl_seconds = parsed.cache_ttl_seconds;
     loaded.display = parsed.display;
+    loaded.ignore = parsed.ignore;
     loaded.warnings = parsed.warnings;
     loaded.valid = parsed.valid;
     loaded
+}
+
+fn parse_ignore_config(
+    config: IgnoreConfig,
+    source: &str,
+    warnings: &mut Vec<String>,
+) -> IgnoreRules {
+    let mut rules = IgnoreRules::default();
+
+    for value in config.ports {
+        let value = value.trim().to_uppercase();
+        if value.is_empty() {
+            warnings.push(format!(
+                "Config {}: ignore.ports contains an empty entry; ignored.",
+                source
+            ));
+        } else {
+            rules.ports.push(value);
+        }
+    }
+    for value in config.serials {
+        let value = value.trim().to_uppercase();
+        if value.is_empty() {
+            warnings.push(format!(
+                "Config {}: ignore.serials contains an empty entry; ignored.",
+                source
+            ));
+        } else {
+            rules.serials.push(value);
+        }
+    }
+    for value in config.names {
+        let value = value.trim().to_lowercase();
+        if value.is_empty() {
+            warnings.push(format!(
+                "Config {}: ignore.names contains an empty entry; ignored.",
+                source
+            ));
+        } else {
+            rules.names.push(value);
+        }
+    }
+    for (field, values) in [("vids", config.vids), ("pids", config.pids)] {
+        let target = if field == "vids" {
+            &mut rules.vids
+        } else {
+            &mut rules.pids
+        };
+        for value in values {
+            match normalize_hex4(&value) {
+                Some(value) => target.push(value),
+                None => warnings.push(format!(
+                    "Config {}: ignore.{} has invalid hex value {:?}; entry ignored.",
+                    source, field, value
+                )),
+            }
+        }
+    }
+    for value in config.drive_letters {
+        let mut value = value.trim().trim_end_matches('\\').to_uppercase();
+        if value.len() == 1
+            && value
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_alphabetic())
+                .unwrap_or(false)
+        {
+            value.push(':');
+        }
+        let valid = value.len() == 2
+            && value.ends_with(':')
+            && value
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_alphabetic())
+                .unwrap_or(false);
+        if valid {
+            rules.drive_letters.push(value);
+        } else {
+            warnings.push(format!(
+                "Config {}: ignore.drive_letters has invalid drive letter {:?}; entry ignored.",
+                source, value
+            ));
+        }
+    }
+
+    rules
 }
 
 fn parse_display_config(
@@ -219,6 +424,7 @@ fn parse_config(raw: &str, source: &str) -> ParsedConfig {
         }
     }
     parsed.display = parse_display_config(config.display, source, &mut parsed.warnings);
+    parsed.ignore = parse_ignore_config(config.ignore, source, &mut parsed.warnings);
 
     let mut overrides = Vec::new();
     let warnings = &mut parsed.warnings;
@@ -366,7 +572,7 @@ pub(crate) fn apply_board_overrides(device: &mut DeviceInfo, overrides: &[BoardO
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::board;
+    use crate::test_support::{board, drive, phone};
 
     #[test]
     fn hex_helpers_normalize_and_validate() {
@@ -550,5 +756,57 @@ mod tests {
         assert_eq!(parsed.display.max_label_length, None);
         assert_eq!(parsed.warnings.len(), 1);
         assert!(parsed.warnings[0].contains("display.compact_mode"));
+    }
+
+    #[test]
+    fn parse_config_parses_ignore_rules_and_filters_devices() {
+        let raw = r##"{
+            "ignore": {
+                "ports": ["com4"],
+                "vids": ["0x2717"],
+                "pids": ["55d3"],
+                "serials": ["abc123"],
+                "names": ["Old Phone"],
+                "drive_letters": ["e", "F:\\"]
+            }
+        }"##;
+        let parsed = parse_config(raw, "test.json");
+        assert!(parsed.valid);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.ignore.ports, vec!["COM4"]);
+        assert_eq!(parsed.ignore.vids, vec!["2717"]);
+        assert_eq!(parsed.ignore.pids, vec!["55D3"]);
+        assert_eq!(parsed.ignore.serials, vec!["ABC123"]);
+        assert_eq!(parsed.ignore.names, vec!["old phone"]);
+        assert_eq!(parsed.ignore.drive_letters, vec!["E:", "F:"]);
+
+        let mut vid_board = board("COM5", "Vid Board");
+        vid_board.vid = Some("2717".to_string());
+        let mut pid_board = board("COM9", "Pid Board");
+        pid_board.pid = Some("55D3".to_string());
+        let mut serial_board = board("COM10", "Serial Board");
+        serial_board.serial = Some("abc123".to_string());
+        let mut devices = vec![
+            board("COM4", "Port Board"),
+            vid_board,
+            pid_board,
+            serial_board,
+            drive("E:", "Drive"),
+            phone("Old Phone"),
+            phone("Keep Me"),
+        ];
+        let ignored = filter_ignored(&mut devices, &parsed.ignore);
+        assert_eq!(ignored, 6);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "Keep Me");
+    }
+
+    #[test]
+    fn parse_config_warns_on_invalid_ignore_entries() {
+        let raw = r#"{ "ignore": { "ports": [""], "vids": ["ZZZZ"], "pids": [""], "drive_letters": ["1:", "XY:"] } }"#;
+        let parsed = parse_config(raw, "test.json");
+        assert!(parsed.valid);
+        assert!(parsed.ignore.len() == 0);
+        assert_eq!(parsed.warnings.len(), 5, "{:?}", parsed.warnings);
     }
 }

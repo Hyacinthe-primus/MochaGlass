@@ -353,6 +353,14 @@ To rename a device or change its icon/color without rebuilding, create `%USERPRO
     "hide_when_empty": false,
     "show_cache_age": false
   },
+  "ignore": {
+    "ports": [],
+    "vids": [],
+    "pids": [],
+    "serials": [],
+    "names": [],
+    "drive_letters": []
+  },
   "boards": [
     {
       "vid": "1A86",
@@ -368,6 +376,8 @@ To rename a device or change its icon/color without rebuilding, create `%USERPRO
 Each entry matches by any combination of `port`, `vid`, `pid`, and `serial`; at least one selector is required and all provided selectors must match. Entries are tried in order and the first match wins. `name`, `icon`, and `color` are optional; colors must be `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA`. Invalid entries are ignored and reported in the widget tooltip. `cache_ttl_seconds` controls how long USB drive/phone results are cached (default `10`, range `0`–`3600`; `0` refreshes on every run).
 
 The `display` block controls bar presentation: `compact_mode` (`full`, `icons`, or `count`), `max_items` (`0` = unlimited; extra devices collapse into `+K`), `max_label_length` (`0` = unlimited; truncates labels with `…`), `separator`, `no_color` (render the bar label without inline color spans), `empty_label`, `hide_when_empty` (emit an empty compact label so YASB can hide the widget), and `show_cache_age` (append cache age to the tooltip). Command-line options override these values.
+
+The optional `ignore` block filters devices after detection so they are excluded from the bar, tooltip, plain/JSON output and device counts: `ports` (for example `COM4`), `vids`/`pids` (hex, `0x` optional), `serials`, `names` (case-insensitive exact match) and `drive_letters` (for example `E:`). `--doctor` reports how many devices were filtered.
 
 The USB drive/phone cache is validated against a native Windows USB topology signature, so plugging or unplugging a device triggers a synchronous rescan on the next poll instead of waiting for the TTL. When the cache only expires normally, `device_status` returns the cached result immediately and refreshes in a detached background process (stale-while-revalidate), keeping polls fast. Phone PnP nodes are enumerated natively through CfgMgr32 instead of a WMI query. Run `device_status.exe --watch` to keep the cache fresh in a resident loop that listens for `WM_DEVICECHANGE` on USB/WPD interfaces and uses a two-second timer for TTL refreshes and as a fallback.
 
@@ -387,6 +397,7 @@ device_status.exe --max-items 3 --max-label-length 24 --separator " | "
 device_status.exe --no-color --empty-label "None" --hide-when-empty
 device_status.exe --show-cache-age
 device_status.exe --doctor           # fresh scan with timings, cache/config state and warnings
+device_status.exe --diagnose         # alias for --doctor
 device_status.exe --watch            # keep the extras cache fresh in a resident loop
 device_status.exe --debug            # debug diagnostics on stderr
 device_status.exe --config C:\path\to\config.json

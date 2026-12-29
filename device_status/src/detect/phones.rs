@@ -124,6 +124,10 @@ pub(crate) fn scan_phones(scan: &mut StorageScan, warnings: &mut Vec<String>, wp
         }
     };
 
+    if debug_enabled() {
+        eprintln!("[debug] phone candidates: {}", phones.len());
+    }
+
     let mut paired_drives: HashSet<usize> = HashSet::new();
     let mut seen_phones: HashSet<(String, String, String)> = HashSet::new();
 

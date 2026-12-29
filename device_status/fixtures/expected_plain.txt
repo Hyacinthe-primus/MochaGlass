@@ -1,0 +1,4 @@
+ESP32-S3 USB Serial/JTAG (COM6) [board] 303A:1001
+SanDisk Ultra (E:) [drive] 29.8 GB
+Redmi 12 [phone] 2717:FF40
+warning: Fixture warning

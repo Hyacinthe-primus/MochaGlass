@@ -1,0 +1,70 @@
+{
+  "cache_age_seconds": 7,
+  "compact": "<span style='color:#f9e2af'> ESP32-S3 USB Serial/JTAG (COM6)</span> • <span style='color:#94e2d5'> SanDisk Ultra (E:)</span> • <span style='color:#a6e3a1'> Redmi 12</span>",
+  "count": 3,
+  "devices": [
+    {
+      "capacity": null,
+      "color": "#f9e2af",
+      "description": "USB Serial Device",
+      "icon": "",
+      "kind": "board",
+      "manufacturer": "Microsoft",
+      "name": "ESP32-S3 USB Serial/JTAG",
+      "pid": "1001",
+      "port": "COM6",
+      "serial": "80:B5:4E:C7:14:1C",
+      "storages": [],
+      "vid": "303A",
+      "volumes": []
+    },
+    {
+      "capacity": "29.8 GB",
+      "color": "#94e2d5",
+      "description": "Removable Media (SSD)",
+      "icon": "",
+      "kind": "drive",
+      "manufacturer": "SanDisk",
+      "name": "SanDisk Ultra",
+      "pid": null,
+      "port": "E:",
+      "serial": "4C530001",
+      "storages": [],
+      "vid": null,
+      "volumes": [
+        {
+          "capacity": "29.8 GB",
+          "file_system": "exFAT",
+          "free_space": "12.4 GB",
+          "label": "SANDISK",
+          "letter": "E:"
+        }
+      ]
+    },
+    {
+      "capacity": null,
+      "color": "#a6e3a1",
+      "description": "WPD",
+      "icon": "",
+      "kind": "phone",
+      "manufacturer": "Xiaomi",
+      "name": "Redmi 12",
+      "pid": "FF40",
+      "port": "",
+      "serial": "19B534857D74",
+      "storages": [
+        {
+          "capacity": "104.0 GB",
+          "free_space": "20.8 GB",
+          "name": "Internal shared storage"
+        }
+      ],
+      "vid": "2717",
+      "volumes": []
+    }
+  ],
+  "tooltip": "ESP32-S3 USB Serial/JTAG (COM6)\n  Manufacturer : Microsoft\n  VID:PID      : 303A:1001\n  Product      : USB Serial Device\n  Serial       : 80:B5:4E:C7:14:1C\n\nSanDisk Ultra (E:)\n  Capacity     : 29.8 GB\n  Media        : Removable Media (SSD)\n  Manufacturer : SanDisk\n  Serial       : 4C530001\n  Volume       : E: · SANDISK · exFAT · 12.4 GB free of 29.8 GB\n\nRedmi 12\n  Manufacturer : Xiaomi\n  VID:PID      : 2717:FF40\n  Connection   : MTP (WPD)\n  Serial       : 19B534857D74\n  Storage      : Internal shared storage · 20.8 GB free of 104.0 GB\n\nWarnings:\n  - Fixture warning",
+  "warnings": [
+    "Fixture warning"
+  ]
+}

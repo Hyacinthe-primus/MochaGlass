@@ -10,7 +10,7 @@ mod platform;
 mod test_support;
 
 use cli::{apply_display_overrides, parse_args, print_help, run_doctor, CliOptions, CliOutcome};
-use config::load_config;
+use config::{filter_ignored, load_config};
 use detect::resolve_serial_ports;
 use format::{format_output, sort_devices, OutputFormat};
 
@@ -78,6 +78,10 @@ fn run(options: CliOptions) -> Outcome {
         cache::get_usb_extras_throttled(config.cache_ttl_seconds);
     warnings.extend(extra_warnings);
     devices.append(&mut extras);
+    let ignored = filter_ignored(&mut devices, &config.ignore);
+    if ignored > 0 && debug::debug_enabled() {
+        eprintln!("[debug] ignored {} device(s) by config", ignored);
+    }
     sort_devices(&mut devices);
 
     Outcome::Output(format_output(

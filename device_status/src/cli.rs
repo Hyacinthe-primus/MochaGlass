@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::cache::{cache_path, current_unix_seconds, read_cache, CACHE_VERSION};
-use crate::config::load_config;
+use crate::config::{filter_ignored, load_config};
 use crate::detect::{detect_usb_extras_timed, resolve_serial_ports};
 use crate::format::{
     device_label, kind_label, sort_devices, storage_summary, vid_pid, volume_summary, OutputFormat,
@@ -94,7 +94,7 @@ where
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliOutcome::Help),
             "-V" | "--version" => return Ok(CliOutcome::Version),
-            "--doctor" => options.doctor = true,
+            "--doctor" | "--diagnose" => options.doctor = true,
             "--watch" => options.watch = true,
             "--debug" => options.debug = true,
             "--no-color" => options.no_color = true,
@@ -193,7 +193,7 @@ pub(crate) fn apply_display_overrides(display: &mut DisplayOptions, options: &Cl
 
 pub(crate) fn print_help() {
     println!(
-        "device_status {}\n\nUSAGE:\n    device_status [OPTIONS]\n\nOPTIONS:\n    --format <yasb|json|plain|waybar>  Output format (default: yasb)\n    --compact-mode <full|icons|count>  Bar chip style (default: full)\n    --max-items <N>                    Show at most N devices, then +K (0 = unlimited)\n    --max-label-length <N>             Truncate device labels to N chars (0 = unlimited)\n    --separator <text>                 Separator between chips (default: \" \u{2022} \")\n    --no-color                         Emit bar labels without inline colors\n    --empty-label <text>               Label when no devices are connected\n    --hide-when-empty                  Emit an empty compact label when no devices\n    --show-cache-age                   Add cache age to the tooltip\n    --doctor                           Print a fresh diagnostic report and exit\n    --watch                            Keep the cache fresh in the background\n    --debug                            Print debug diagnostics to stderr\n    --config <path>                    Use a specific config file\n    -h, --help                         Print help\n    -V, --version                      Print version\n\nENVIRONMENT:\n    DEVICE_STATUS_CONFIG   Override the config file path\n    DEVICE_STATUS_DEBUG    Enable debug output (same as --debug)\n\nDefault config: %USERPROFILE%\\.config\\device_status\\config.json",
+        "device_status {}\n\nUSAGE:\n    device_status [OPTIONS]\n\nOPTIONS:\n    --format <yasb|json|plain|waybar>  Output format (default: yasb)\n    --compact-mode <full|icons|count>  Bar chip style (default: full)\n    --max-items <N>                    Show at most N devices, then +K (0 = unlimited)\n    --max-label-length <N>             Truncate device labels to N chars (0 = unlimited)\n    --separator <text>                 Separator between chips (default: \" \u{2022} \")\n    --no-color                         Emit bar labels without inline colors\n    --empty-label <text>               Label when no devices are connected\n    --hide-when-empty                  Emit an empty compact label when no devices\n    --show-cache-age                   Add cache age to the tooltip\n    --doctor, --diagnose               Print a fresh diagnostic report and exit\n    --watch                            Keep the cache fresh in the background\n    --debug                            Print debug diagnostics to stderr\n    --config <path>                    Use a specific config file\n    -h, --help                         Print help\n    -V, --version                      Print version\n\nENVIRONMENT:\n    DEVICE_STATUS_CONFIG   Override the config file path\n    DEVICE_STATUS_DEBUG    Enable debug output (same as --debug)\n\nDefault config: %USERPROFILE%\\.config\\device_status\\config.json",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -263,6 +263,7 @@ pub(crate) fn run_doctor(config_override: Option<&Path>) -> i32 {
     let extras_count = extras.len();
     warnings.extend(extra_warnings);
     devices.extend(extras);
+    let ignored = filter_ignored(&mut devices, &config.ignore);
     sort_devices(&mut devices);
 
     println!(
@@ -278,6 +279,7 @@ pub(crate) fn run_doctor(config_override: Option<&Path>) -> i32 {
         timings.phones_ms,
         timings.wpd_ms
     );
+    println!("Ignored    : {} device(s)", ignored);
     println!("Devices ({}):", devices.len());
     for device in &devices {
         println!("  [{}] {}", kind_label(device.kind), device_label(device));
@@ -366,6 +368,12 @@ mod tests {
         assert_eq!(
             parse_args(cli_args(&[])),
             Ok(CliOutcome::Run(default_cli()))
+        );
+        let mut diagnose = default_cli();
+        diagnose.doctor = true;
+        assert_eq!(
+            parse_args(cli_args(&["--diagnose"])),
+            Ok(CliOutcome::Run(diagnose))
         );
     }
 

@@ -1,0 +1,5 @@
+{
+  "class": "has-devices",
+  "text": " ESP32-S3 USB Serial/JTAG (COM6) •  SanDisk Ultra (E:) •  Redmi 12",
+  "tooltip": "ESP32-S3 USB Serial/JTAG (COM6)\n  Manufacturer : Microsoft\n  VID:PID      : 303A:1001\n  Product      : USB Serial Device\n  Serial       : 80:B5:4E:C7:14:1C\n\nSanDisk Ultra (E:)\n  Capacity     : 29.8 GB\n  Media        : Removable Media (SSD)\n  Manufacturer : SanDisk\n  Serial       : 4C530001\n  Volume       : E: · SANDISK · exFAT · 12.4 GB free of 29.8 GB\n\nRedmi 12\n  Manufacturer : Xiaomi\n  VID:PID      : 2717:FF40\n  Connection   : MTP (WPD)\n  Serial       : 19B534857D74\n  Storage      : Internal shared storage · 20.8 GB free of 104.0 GB\n\nWarnings:\n  - Fixture warning"
+}

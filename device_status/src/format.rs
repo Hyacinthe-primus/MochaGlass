@@ -788,6 +788,43 @@ mod tests {
         );
     }
 
+    fn fixture_devices() -> Vec<DeviceInfo> {
+        serde_json::from_str(include_str!("../fixtures/devices.json")).unwrap()
+    }
+
+    #[test]
+    fn fixture_json_output_matches_golden() {
+        let devices = fixture_devices();
+        let warnings = vec!["Fixture warning".to_string()];
+        let actual = format_output(&devices, &warnings, 7, OutputFormat::Json, &opts());
+        let actual: serde_json::Value = serde_json::from_str(&actual).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/expected_json.json")).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn fixture_waybar_output_matches_golden() {
+        let devices = fixture_devices();
+        let warnings = vec!["Fixture warning".to_string()];
+        let actual = format_output(&devices, &warnings, 7, OutputFormat::Waybar, &opts());
+        let actual: serde_json::Value = serde_json::from_str(&actual).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/expected_waybar.json")).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn fixture_plain_output_matches_golden() {
+        let devices = fixture_devices();
+        let warnings = vec!["Fixture warning".to_string()];
+        let actual = format_output(&devices, &warnings, 7, OutputFormat::Plain, &opts());
+        assert_eq!(
+            actual,
+            include_str!("../fixtures/expected_plain.txt").trim_end()
+        );
+    }
+
     #[test]
     fn format_output_supports_waybar_and_empty_options() {
         let options = opts();
