@@ -245,7 +245,7 @@ The main whkd bindings are:
 ### 4. Get device_status.exe
 
 1. Go to the [Releases](https://github.com/Hyacinthe-primus/MochaGlass/releases) page of this repository
-2. Download `device_status.exe` from the latest release (currently `v1.1.0`, which matches the crate version)
+2. Download `device_status.exe` from the latest release (currently `v1.2.0`, which matches the crate version)
 3. Move it into `C:\Users\<YourUsername>\scripts\`
 
 ### 5. Set up Windows Terminal
@@ -327,7 +327,7 @@ cd device_status
 cargo build --release
 ```
 
-`build.rs` injects the Windows VERSIONINFO metadata (file description, product name, company, version) into the binary at compile time, straight from `Cargo.toml`, so there is no separate manifest step. The crate version is kept in sync with the release tags (`1.1.0` at the time of writing), which means the file properties on the built `.exe` show the same version as the GitHub release. The finished, self-contained binary lands at:
+`build.rs` injects the Windows VERSIONINFO metadata (file description, product name, company, version) into the binary at compile time, straight from `Cargo.toml`, so there is no separate manifest step. The crate version is kept in sync with the release tags (`1.2.0` at the time of writing), which means the file properties on the built `.exe` show the same version as the GitHub release. The finished, self-contained binary lands at:
 
 ```
 device_status\target\release\device_status.exe
